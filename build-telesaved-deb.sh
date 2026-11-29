@@ -6,28 +6,57 @@
 #   During package installation, the target Debian/Ubuntu machine creates its
 #   own /opt/telesaved/venv with its own Python 3.13 or 3.14 interpreter.
 #
+# The package version is read from APP_VERSION in app.py, so bumping the app version needs no
+# builder edit. Set DEB_REVISION (e.g. "-2") to rebuild the same app version as a new revision.
+#
 # Default source: /opt/telesaved
-# Default output: /opt/telesaved/dist/telesaved-ai_4.4.3-2_all.deb
+# Default output: /opt/telesaved/dist/telesaved-ai_<APP_VERSION>_all.deb
 #
 # Usage:
-#   sudo bash build-telesaved-deb-4.4.3-2.sh
+#   sudo bash build-telesaved-deb.sh
 #
 # Optional overrides:
-#   SOURCE_DIR=/path/to/telesaved OUTPUT_DIR=/path/to/output \
-#     sudo -E bash build-telesaved-deb-4.4.3-2.sh
+#   SOURCE_DIR=/path/to/telesaved OUTPUT_DIR=/path/to/output DEB_REVISION=-2 \
+#     sudo -E bash build-telesaved-deb.sh
+#
+# Keeping this file current: tests/test_deb_builder.py fails when app code imports a package the
+# runtime requirements below don't install, when app.py loads a repo file not in PACKAGED_PATHS,
+# or when the CLIP pin drifts from requirements.txt. CI also builds the .deb on every pull request.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
 umask 022
 
 PACKAGE_NAME="telesaved-ai"
-PACKAGE_VERSION="4.5.15"
-APP_VERSION="4.5.15"
 SOURCE_DIR="${SOURCE_DIR:-/opt/telesaved}"
 OUTPUT_DIR="${OUTPUT_DIR:-${SOURCE_DIR}/dist}"
+DEB_REVISION="${DEB_REVISION:-}"
+APP_VERSION=""        # read from app.py by read_app_version
+PACKAGE_VERSION=""
 BUILD_ROOT=""
-LOG_FILE="${OUTPUT_DIR}/build-telesaved-${PACKAGE_VERSION}.log"
-PACKAGE_FILE="${OUTPUT_DIR}/${PACKAGE_NAME}_${PACKAGE_VERSION}_all.deb"
+LOG_FILE=""
+PACKAGE_FILE=""
+
+# What goes into /opt/telesaved. This is an allowlist on purpose: SOURCE_DIR is usually the live
+# /opt/telesaved, which also holds config.json, the Telegram session, databases, the service's HOME
+# (.cache with downloaded model weights) and possibly media. A denylist ships anything new by
+# default; an allowlist can't. Add a path here when app code starts loading a new repo file.
+PACKAGED_PATHS=(
+    app.py
+    telesaved
+    frontend
+    config.example.json
+    requirements.txt
+    scripts
+    docs
+    README.md
+    CHANGELOG.md
+    ARCHITECTURE.md
+    SECURITY.md
+    LICENSE
+    NOTICE
+)
+REQUIRED_PATHS=(app.py telesaved/__init__.py frontend/index.html)
 
 BLUE='\033[1;34m'
 GREEN='\033[1;32m'
@@ -73,13 +102,39 @@ require_root() {
 }
 
 require_source_tree() {
+    local rel
     [[ -d "$SOURCE_DIR" ]] || die "Source directory does not exist: $SOURCE_DIR"
-    [[ -f "$SOURCE_DIR/app.py" ]] || die "Missing source application: $SOURCE_DIR/app.py"
-    [[ -f "$SOURCE_DIR/frontend/index.html" ]] || \
-        die "Missing frontend: $SOURCE_DIR/frontend/index.html"
+    for rel in "${REQUIRED_PATHS[@]}"; do
+        [[ -f "$SOURCE_DIR/$rel" ]] || die "Missing required source file: $SOURCE_DIR/$rel"
+    done
 
     python_syntax_check "$SOURCE_DIR/app.py" || \
         die "The source app.py does not pass Python syntax compilation."
+}
+
+read_app_version() {
+    APP_VERSION="$(python3 - "$SOURCE_DIR/app.py" <<'PY_VERSION'
+import ast
+import sys
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])
+for node in tree.body:
+    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "APP_VERSION" for t in node.targets):
+        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            print(node.value.value)
+            break
+else:
+    raise SystemExit("No top-level APP_VERSION = \"x.y.z\" string assignment found in app.py.")
+PY_VERSION
+)"
+    [[ "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] || \
+        die "APP_VERSION in app.py is not a plain dotted version: '$APP_VERSION'"
+    [[ -z "$DEB_REVISION" || "$DEB_REVISION" =~ ^-[0-9A-Za-z.+~]+$ ]] || \
+        die "DEB_REVISION must look like -2 (got '$DEB_REVISION')"
+
+    PACKAGE_VERSION="${APP_VERSION}${DEB_REVISION}"
+    LOG_FILE="${OUTPUT_DIR}/build-telesaved-${PACKAGE_VERSION}.log"
+    PACKAGE_FILE="${OUTPUT_DIR}/${PACKAGE_NAME}_${PACKAGE_VERSION}_all.deb"
 }
 
 ensure_build_tools() {
@@ -133,139 +188,45 @@ copy_application() {
 
     info "Copying TeleSaved application files"
 
-    # Preserve application code, templates, static files, and bundled models.
-    # Exclude the builder's machine-specific credentials, sessions, venv,
-    # caches, mutable database/state, logs, and media-derived directories.
-    rsync -a \
-        --exclude '/venv/' \
-        --exclude '/.venv/' \
-        --exclude '/dist/' \
-        --exclude '/.git/' \
-        --exclude '__pycache__/' \
-        --exclude '*.pyc' \
-        --exclude '*.pyo' \
-        --exclude '/config.json' \
-        --exclude '/telesaved_session*' \
-        --exclude '/state.json' \
-        --exclude '/telesaved.db*' \
-        --exclude '/settings.json' \
-        --exclude '/feedback.json' \
-        --exclude '/auth.json' \
-        --exclude '/jobs.json' \
-        --exclude '/trash_index.json' \
-        --exclude '*.log' \
-        --exclude '/frames/' \
-        --exclude '/previews/' \
-        --exclude '/thumbs/' \
-        --exclude '/scenes/' \
-        --exclude '/audio/' \
-        --exclude '/trash/' \
-        --exclude '/backups/' \
-        --exclude '/telegram_metadata/' \
-        "$SOURCE_DIR/" "$package_root/opt/telesaved/"
+    local rel
+    for rel in "${PACKAGED_PATHS[@]}"; do
+        if [[ -e "$SOURCE_DIR/$rel" ]]; then
+            rsync -a \
+                --exclude '__pycache__/' \
+                --exclude '*.pyc' \
+                --exclude '*.pyo' \
+                "$SOURCE_DIR/$rel" "$package_root/opt/telesaved/"
+        else
+            warn "Optional source path not found, not packaged: $rel"
+        fi
+    done
 
-    [[ -f "$package_root/opt/telesaved/app.py" ]] || \
-        die "app.py was not copied into the package tree."
-    [[ -f "$package_root/opt/telesaved/frontend/index.html" ]] || \
-        die "frontend/index.html was not copied into the package tree."
+    for rel in "${REQUIRED_PATHS[@]}"; do
+        [[ -f "$package_root/opt/telesaved/$rel" ]] || \
+            die "$rel was not copied into the package tree."
+    done
 }
 
-patch_application() {
-    local app_path="$BUILD_ROOT/pkg/opt/telesaved/app.py"
+validate_application() {
+    local app_root="$BUILD_ROOT/pkg/opt/telesaved"
+    local module
 
-    info "Patching the application version and Telegram authorization behavior"
+    info "Validating the application sources"
 
-    APP_PATH="$app_path" APP_VERSION="$APP_VERSION" python3 <<'PY'
-import ast
-import os
-from pathlib import Path
+    for module in "$app_root/app.py" "$app_root"/telesaved/*.py; do
+        python_syntax_check "$module" || die "Python syntax check failed: $module"
+    done
 
-path = Path(os.environ["APP_PATH"])
-new_version = os.environ["APP_VERSION"]
-source = path.read_text(encoding="utf-8")
-lines = source.splitlines(keepends=True)
-tree = ast.parse(source, filename=str(path))
+    # The app is packaged unmodified. Older builders rewrote APP_VERSION and start_client() in the
+    # packaged app.py; both now live in app.py itself, so they are only checked here.
+    grep -q "^APP_VERSION = \"${APP_VERSION}\"" "$app_root/app.py" || \
+        die "Packaged app.py does not declare APP_VERSION = \"${APP_VERSION}\"."
+    # start_client() must keep the web UI running when the Telegram session is not authorized yet,
+    # and point the admin at this package's telesaved-telegram-login helper.
+    grep -q "telesaved-telegram-login" "$app_root/app.py" || \
+        die "app.py no longer mentions telesaved-telegram-login: start_client() and the packaged Telegram helper are out of sync."
 
-version_node = None
-start_client_node = None
-
-for node in tree.body:
-    if isinstance(node, (ast.Assign, ast.AnnAssign)):
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        if any(isinstance(target, ast.Name) and target.id == "APP_VERSION" for target in targets):
-            version_node = node
-    if isinstance(node, ast.AsyncFunctionDef) and node.name == "start_client":
-        start_client_node = node
-
-if version_node is None:
-    raise SystemExit("Could not locate the APP_VERSION assignment by Python syntax tree.")
-if start_client_node is None:
-    raise SystemExit("Could not locate async def start_client() by Python syntax tree.")
-if not getattr(version_node, "end_lineno", None):
-    raise SystemExit("This Python interpreter cannot determine APP_VERSION source boundaries.")
-if not getattr(start_client_node, "end_lineno", None):
-    raise SystemExit("This Python interpreter cannot determine start_client() source boundaries.")
-
-replacement_function = '''async def start_client():
-    global client
-
-    if not TELEGRAM_CONFIGURED or client is None:
-        await main()
-        return
-
-    await client.connect()
-
-    if not await client.is_user_authorized():
-        logger.warning(
-            "Telegram credentials are configured, but the saved Telegram session is not authorized. "
-            "TeleSaved will continue in web mode without Telegram synchronization. "
-            "Run 'sudo telesaved-telegram-login' and then restart the service."
-        )
-        try:
-            await client.disconnect()
-        except Exception:
-            logger.exception("Could not disconnect the unauthorized Telegram client")
-        client = None
-        await main()
-        return
-
-    await main()
-'''
-
-replacements = [
-    (
-        version_node.lineno - 1,
-        version_node.end_lineno,
-        [f'APP_VERSION = "{new_version}"\n'],
-    ),
-    (
-        start_client_node.lineno - 1,
-        start_client_node.end_lineno,
-        [replacement_function],
-    ),
-]
-
-for start, end, replacement in sorted(replacements, key=lambda item: item[0], reverse=True):
-    lines[start:end] = replacement
-
-patched = "".join(lines)
-ast.parse(patched, filename=str(path))
-path.write_text(patched, encoding="utf-8")
-
-print(f"Patched APP_VERSION to {new_version}")
-print(
-    "Replaced start_client() using AST line boundaries: "
-    f"original lines {start_client_node.lineno}-{start_client_node.end_lineno}"
-)
-PY
-
-    python_syntax_check "$app_path"
-    grep -q "APP_VERSION = \"${APP_VERSION}\"" "$app_path" || \
-        die "APP_VERSION patch validation failed."
-    grep -q "telesaved-telegram-login" "$app_path" || \
-        die "Telegram startup patch validation failed."
-
-    ok "app.py passed syntax and patch validation."
+    ok "Application sources passed syntax and packaging checks."
 }
 
 write_runtime_requirements() {
@@ -274,6 +235,8 @@ write_runtime_requirements() {
     # Versions are intentionally pinned to the dependency set proven on the
     # Debian 13 / Python 3.13 TeleSaved repair, with NumPy corrected to 2.4.6
     # so it remains compatible with Numba 0.66.0 and Whisper.
+    # Every package in requirements.txt must appear here too (tests/test_deb_builder.py checks);
+    # torch/torchvision and CLIP are installed separately by install-runtime.sh.
     cat > "$package_root/usr/lib/telesaved/requirements-runtime.txt" <<'REQUIREMENTS'
 aiohttp==3.14.1
 Telethon==1.44.0
@@ -285,6 +248,8 @@ numba==0.66.0
 faiss-cpu==1.14.3
 ultralytics==8.4.100
 openai-whisper==20250625
+nudenet>=3.4,<4
+requests>=2.31,<3
 tiktoken>=0.11,<1
 ftfy>=6.3,<7
 regex>=2024.11.6
@@ -337,7 +302,7 @@ case "$PYTHON_VERSION" in
     3.13|3.14)
         ;;
     *)
-        fail "TeleSaved 4.4.3-2 supports target Python 3.13 or 3.14; found $PYTHON_VERSION."
+        fail "TeleSaved supports target Python 3.13 or 3.14; found $PYTHON_VERSION."
         ;;
 esac
 
@@ -410,8 +375,16 @@ print("Whisper:", whisper.__file__)
 assert torch.cuda.is_available() is False, "CPU package unexpectedly reports CUDA available"
 PY
 
+info "Checking the optional NudeNet detector"
+# The app runs without NudeNet (adult-content classification is then off), so this only warns.
+if "$PYTHON" -c 'import nudenet' >/dev/null 2>&1; then
+    printf 'NudeNet: available\n'
+else
+    printf '[WARN] NudeNet did not import; adult-content classification will be disabled.\n' >&2
+fi
+
 info "Validating application syntax and Whisper CLI"
-"$PYTHON" -m py_compile "$APP_DIR/app.py"
+"$PYTHON" -m py_compile "$APP_DIR/app.py" "$APP_DIR"/telesaved/*.py
 "$VENV_DIR/bin/whisper" --help >/dev/null
 
 rm -rf "$BACKUP_VENV"
@@ -677,20 +650,24 @@ Description: Local-first Telegram media archive with AI indexing
  preventing Python 3.13/3.14 and cross-distribution venv incompatibilities.
 CONTROL
 
+    local build_date
+    build_date="$(date -R)"
     cat > "$package_root/usr/share/doc/${PACKAGE_NAME}/changelog.Debian" <<CHANGELOG
 telesaved-ai (${PACKAGE_VERSION}) unstable; urgency=medium
 
-  * Build the Python virtual environment on the target system.
-  * Support Python 3.13 and Python 3.14 target installations.
-  * Install CPU-only PyTorch 2.13 and torchvision 0.28.
-  * Install OpenAI CLIP, Whisper, FAISS, Ultralytics, Telethon, aiohttp, and LDAP.
+  * TeleSaved AI ${APP_VERSION}. Application changes are listed in
+    /opt/telesaved/CHANGELOG.md.
+  * Build the Python virtual environment on the target system
+    (Python 3.13 or 3.14), with CPU-only PyTorch 2.13 and torchvision 0.28.
+  * Install OpenAI CLIP, Whisper, FAISS, Ultralytics, NudeNet, Telethon,
+    aiohttp, LDAP and PyJWT (OIDC).
   * Keep the web interface running when Telegram credentials exist but the
     Telethon session has not yet been authorized.
-  * Add telesaved-telegram-login and telesaved-repair-dependencies helpers.
-  * Pin NumPy below 2.5 for Numba 0.66 / Whisper compatibility.
-  * Pin setuptools below 81 for OpenAI CLIP's legacy setup.py.
+  * Provide telesaved-telegram-login and telesaved-repair-dependencies.
+  * Pin NumPy below 2.5 for Numba 0.66 / Whisper compatibility, and
+    setuptools below 81 for OpenAI CLIP's legacy setup.py.
 
- -- Jamie Villegas <jamie@simgaymer.com>  Wed, 22 Jul 2026 15:00:00 -0500
+ -- Jamie Villegas <jamie@simgaymer.com>  ${build_date}
 CHANGELOG
 
     gzip -9n "$package_root/usr/share/doc/${PACKAGE_NAME}/changelog.Debian"
@@ -752,11 +729,14 @@ validate_package_tree() {
     bash -n "$package_root/usr/local/sbin/telesaved-repair-dependencies"
     python_syntax_check "$package_root/opt/telesaved/app.py"
 
-    if find "$package_root/opt/telesaved" -maxdepth 2 \
-        \( -name 'config.json' -o -name 'telesaved_session*' -o -name 'telesaved.db*' -o -name 'state.json' \) \
-        -print -quit | grep -q .; then
-        die "The package contains machine-specific TeleSaved data."
-    fi
+    # Belt and braces behind the PACKAGED_PATHS allowlist: no live-install data at any depth.
+    local leaked
+    leaked="$(find "$package_root/opt/telesaved" \
+        \( -name 'config.json' -o -name 'telesaved_session*' -o -name '*.db' -o -name '*.db-*' \
+           -o -name 'state.json' -o -name 'auth.json' -o -name 'settings.json' -o -name 'feedback.json' \
+           -o -name 'jobs.json' -o -name 'faiss_index.bin' -o -name 'faiss_keys.json' \
+           -o -name '.cache' -o -name 'venv' -o -name '.venv' \) -print -quit)"
+    [[ -z "$leaked" ]] || die "The package contains machine-specific TeleSaved data: ${leaked#"$package_root"}"
 
     ok "Package tree validation passed."
 }
@@ -780,6 +760,12 @@ validate_built_package() {
     dpkg-deb --contents "$PACKAGE_FILE" > "$contents_file"
 
     grep -q './opt/telesaved/app.py' "$contents_file" || die "Built package is missing app.py."
+    grep -q './opt/telesaved/frontend/index.html' "$contents_file" || die "Built package is missing the frontend."
+    local module
+    for module in "$SOURCE_DIR"/telesaved/*.py; do
+        grep -qF "./opt/telesaved/telesaved/${module##*/}" "$contents_file" || \
+            die "Built package is missing telesaved/${module##*/}."
+    done
     grep -q './lib/systemd/system/telesaved.service' "$contents_file" || die "Built package is missing the service unit."
     grep -q './usr/local/sbin/telesaved-telegram-login' "$contents_file" || die "Built package is missing the Telegram helper."
     grep -q './usr/lib/telesaved/install-runtime.sh' "$contents_file" || die "Built package is missing the runtime installer."
@@ -806,12 +792,13 @@ print_summary() {
 }
 
 require_root
-prepare_output
 ensure_build_tools
 require_source_tree
+read_app_version
+prepare_output
 create_package_tree
 copy_application
-patch_application
+validate_application
 write_runtime_requirements
 write_runtime_installer
 write_service

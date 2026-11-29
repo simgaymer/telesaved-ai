@@ -24,3 +24,22 @@ jobs:
         run: pip install -r requirements-dev.txt
       - name: Run tests
         run: pytest -q
+
+  # Build the real .deb from this checkout so a change that breaks packaging fails the PR, not the
+  # next release. Builds only (no install: that needs internet-heavy pip installs of torch etc.).
+  deb-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell syntax
+        run: |
+          bash -n build-telesaved-deb.sh
+          bash -n scripts/install-telesaved-venv.sh
+      - name: Build the package
+        run: sudo SOURCE_DIR="$GITHUB_WORKSPACE" OUTPUT_DIR="$RUNNER_TEMP/dist" bash build-telesaved-deb.sh
+      - name: Show what was packaged
+        run: |
+          dpkg-deb --contents "$RUNNER_TEMP"/dist/*.deb > "$RUNNER_TEMP/contents.txt"
+          grep -c '/opt/telesaved/' "$RUNNER_TEMP/contents.txt"
+          grep -E '/opt/telesaved/[^/]+/?$' "$RUNNER_TEMP/contents.txt"

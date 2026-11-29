@@ -25,8 +25,8 @@ log "Installing CPU PyTorch"
 "${VENV_DIR}/bin/python" -m pip install --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
 
 log "Installing TeleSaved dependencies"
+# requirements.txt installs CLIP at the same pinned commit the .deb uses; don't reinstall it unpinned.
 "${VENV_DIR}/bin/python" -m pip install --upgrade -r "${APP_DIR}/requirements.txt"
-"${VENV_DIR}/bin/python" -m pip install --upgrade git+https://github.com/openai/CLIP.git
 
 log "Testing imports"
 "${VENV_DIR}/bin/python" - <<'PY'
