@@ -1469,7 +1469,7 @@
               <button className="btn btn-secondary btn-sm" onClick={() => setClearTagsConfirm(true)}>Clear Override</button>
             </div>
             {/* Tag suggestion */}
-            {permissions && permissions.includes("tags.manage") && (
+            {hasPerm(permissions, "tags.manage") && (
               <SuggestTagInline path={encoded} onToast={onToast} />
             )}
           </div>
@@ -2524,92 +2524,310 @@
   }
 
   /* ─────────── AdminSources ─────────── */
-  function AdminSources({ onToast }) {
-    const [sources, setSources] = useState([]);
+  // Admin/Manager groups carry the wildcard "*" instead of each permission, so never test with a bare
+  // permissions.includes("x") — that is false for exactly the users who have everything.
+  function hasPerm(permissions, perm) {
+    const p = permissions || [];
+    return p.includes("*") || p.includes(perm);
+  }
+
+  // Sources: pick Telegram conversations, set per-source download rules, and backfill history.
+  // Every field shown here is enforced by the backend (source_allows_message / process_message /
+  // initial_sync). pipeline_mode and media_filter are stored but nothing reads them, so they are not
+  // shown; whole profile objects are always resent, so their stored values survive a save.
+  const SOURCE_KIND_ICON = { saved: "🔖", channel: "📢", group: "👥", user: "👤", chat: "💬" };
+  const DEFAULT_BACKFILL_MESSAGES = "500";
+
+  function sourceRulesSummary(p) {
+    const parts = [];
+    if (p.enabled === false) parts.push("paused");
+    else if (p.download_videos === false) parts.push("not downloading");
+    if (p.start_date) parts.push(`since ${p.start_date}`);
+    if (p.lookback_days) parts.push(`last ${p.lookback_days} days`);
+    if (p.min_size_mb || p.max_size_mb) parts.push(`${p.min_size_mb || 0}–${p.max_size_mb || "∞"} MB`);
+    if (p.max_messages_per_run) parts.push(`${p.max_messages_per_run} messages per scan`);
+    if (p.destination_subdir) parts.push(`→ ${p.destination_subdir}`);
+    if (p.sync_enabled === false) parts.push("no startup scan");
+    return parts.join(" · ") || "all history, any size";
+  }
+
+  function AdminSources({ onToast, permissions }) {
+    const canRun = hasPerm(permissions, "system.admin");   // pipeline + metadata endpoints need it
+    // saved = profiles as the server last returned them; draft = the edited copy. POST /api/sources
+    // REPLACES the whole list, so save always sends every draft profile; null = not loaded, never POST.
+    const [saved, setSaved] = useState(null);
+    const [draft, setDraft] = useState(null);
+    const [dialogs, setDialogs] = useState([]);
+    const [dialogError, setDialogError] = useState("");
+    const [pipelines, setPipelines] = useState({});
+    const [meta, setMeta] = useState(null);
     const [loading, setLoading] = useState(true);
-    const [adding, setAdding] = useState(false);
-    const [form, setForm] = useState({ name: "", chat_id: "", type: "channel", auto_download: true });
-    const setF = (k, v) => setForm(f => ({...f, [k]: v}));
-    // Full profile objects from the last successful load. POST /api/sources REPLACES the whole
-    // source list, so adding must resend every existing profile; null = not loaded, never POST.
-    const [profiles, setProfiles] = useState(null);
+    const [saving, setSaving] = useState(false);
+    const [expanded, setExpanded] = useState(null);
+    const [picking, setPicking] = useState(false);
+    const [query, setQuery] = useState("");
+    const [manual, setManual] = useState("");
+    const [runCounts, setRunCounts] = useState({});
+    const [running, setRunning] = useState("");
+    const [metaLimit, setMetaLimit] = useState(DEFAULT_BACKFILL_MESSAGES);
+
+    const dirty = saved !== null && JSON.stringify(saved) !== JSON.stringify(draft);
+    const refs = draft ? Object.keys(draft) : [];
+    const findRef = ref => refs.find(r => r.toLowerCase() === String(ref).toLowerCase());
+
+    async function loadStatus() {
+      if (!canRun) return;
+      try {
+        const r = await api("/api/admin/source-pipelines");
+        setPipelines(Object.fromEntries((r.pipelines || []).map(p => [String(p.ref).toLowerCase(), p])));
+      } catch (_) {}
+      try { setMeta(await api("/api/admin/telegram-metadata")); } catch (_) {}
+    }
     async function load() {
       setLoading(true);
       try {
         const r = await api("/api/sources");
         const profs = r.profiles || {};
-        const kinds = Object.fromEntries((r.dialogs || []).map(d => [String(d.ref), d.kind]));
-        setProfiles(profs);
-        setSources((r.sources || []).map(ref => {
-          const p = profs[ref] || {};
-          return {
-            id: ref, chat_id: ref, name: p.title || ref,
-            type: kinds[ref] || (ref === "me" ? "saved" : "channel"),
-            auto_download: p.download_videos !== false, active: p.enabled !== false,
-          };
-        }));
-      }
-      catch (e) { onToast(e.message, "error"); }
+        setSaved(profs); setDraft(profs);
+        setDialogs(r.dialogs || []);
+        setDialogError(r.error || "");
+      } catch (e) { onToast(e.message, "error"); }
       setLoading(false);
+      loadStatus();
     }
     useEffect(() => { load(); }, []);
-    async function add() {
-      const ref = form.chat_id.trim();
-      if (!ref) { onToast("Chat ID / username is required", "error"); return; }
-      if (!profiles) { onToast("Sources not loaded yet — refresh and try again", "error"); return; }
-      if (profiles[ref]) { onToast("That source is already configured", "error"); return; }
-      const next = [...Object.values(profiles), { ref, title: form.name.trim() || ref, download_videos: form.auto_download }];
+
+    function update(ref, patch) { setDraft(d => ({ ...d, [ref]: { ...d[ref], ...patch, ref } })); }
+    function addSource(ref, title) {
+      ref = String(ref || "").trim();
+      if (!ref || !draft) return;
+      const existing = findRef(ref);
+      if (existing) { setExpanded(existing); onToast("That source is already on the list"); return; }
+      // The server fills every other field with its defaults when this is saved.
+      setDraft(d => ({ ...d, [ref]: { ref, title: title || ref, enabled: true, sync_enabled: true, download_videos: true, auto_tag: true } }));
+      setExpanded(ref);
+    }
+    function addManual() {
+      manual.split(/[\n,]+/).map(x => x.trim()).filter(Boolean).forEach(ref => addSource(ref));
+      setManual("");
+    }
+    function removeSource(ref) {
+      setDraft(d => { const n = { ...d }; delete n[ref]; return n; });
+      if (expanded === ref) setExpanded(null);
+    }
+    async function save() {
+      if (!draft) return;
+      setSaving(true);
       try {
-        await api("/api/sources", { method: "POST", body: JSON.stringify({ profiles: next }) });
-        onToast("Source added"); setAdding(false); setForm({name:"",chat_id:"",type:"channel",auto_download:true}); load();
+        const r = await api("/api/sources", { method: "POST", body: JSON.stringify({ profiles: Object.values(draft) }) });
+        const profs = r.profiles || {};
+        setSaved(profs); setDraft(profs);
+        onToast("Source settings saved");
+        loadStatus();
+      } catch (e) { onToast(e.message, "error"); }
+      setSaving(false);
+    }
+    async function backfill(ref) {
+      const count = String(runCounts[ref] || draft[ref].max_messages_per_run || DEFAULT_BACKFILL_MESSAGES);
+      setRunning(ref);
+      try {
+        const r = await api("/api/admin/source-pipelines/run", { method: "POST", body: JSON.stringify({ source_ref: ref, max_messages: count }) });
+        onToast(`Backfill started for ${(draft[ref] || {}).title || ref}: scanning the newest ${count} messages. Follow it on the Jobs page.`);
+        loadStatus();
+      } catch (e) { onToast(e.message, "error"); }
+      setRunning("");
+    }
+    async function backfillMetadata() {
+      try {
+        await api("/api/admin/telegram-metadata/backfill", { method: "POST", body: JSON.stringify({ limit: metaLimit }) });
+        onToast("Metadata backfill started. Follow it on the Jobs page.");
+        loadStatus();
       } catch (e) { onToast(e.message, "error"); }
     }
+
+    const panel = {background:"var(--panel-2)",borderRadius:"var(--radius)",padding:16,marginBottom:16};
+    const sectionLabel = {fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:".05em",color:"var(--muted)",margin:"14px 0 8px"};
+    const grid = {display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(210px,1fr))",gap:10};
+    const hint = t => <div style={{fontSize:11,color:"var(--muted)",marginTop:3}}>{t}</div>;
+    const check = (ref, k, label, title, invert = false) => (
+      <label title={title} style={{display:"flex",gap:8,alignItems:"center",cursor:"pointer",fontSize:13}}>
+        <input type="checkbox" style={{accentColor:"var(--accent)"}}
+          checked={invert ? draft[ref][k] === true : draft[ref][k] !== false}
+          onChange={e => update(ref, { [k]: e.target.checked })} />
+        {label}
+      </label>
+    );
+    const text = (ref, k, label, opts = {}) => (
+      <div>
+        <label className="field-label">{label}</label>
+        <input className="field" type={opts.type || "text"} inputMode={opts.numeric ? "numeric" : undefined}
+          value={draft[ref][k] == null ? "" : draft[ref][k]} placeholder={opts.placeholder || ""}
+          onChange={e => update(ref, { [k]: e.target.value })} />
+        {opts.hint && hint(opts.hint)}
+      </div>
+    );
+    const q = query.trim().toLowerCase();
+    const shownDialogs = dialogs.filter(d => !q || String(d.title).toLowerCase().includes(q) || String(d.ref).toLowerCase().includes(q));
+    const isAdded = d => !!(findRef(d.ref) || findRef(d.id));
+    const kindOf = ref => { const d = dialogs.find(x => String(x.ref).toLowerCase() === ref.toLowerCase() || String(x.id) === ref); return d ? d.kind : (ref === "me" ? "saved" : ""); };
+    const metaSummary = (meta && meta.summary) || {};
+
+    if (loading && !draft) return <div style={{padding:24,color:"var(--muted)"}}>Loading…</div>;
+    if (!draft) return (
+      <div style={{padding:24}}><div className="empty"><div className="empty-icon">📡</div><div className="empty-title">Sources didn't load</div>
+        <button className="btn btn-secondary btn-sm" onClick={load}>Try again</button></div></div>
+    );
+
     return (
-      <div style={{padding:24}}>
-        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16}}>
-          <div style={{fontWeight:700,fontSize:18}}>📡 Sources</div>
-          <button className="btn btn-primary btn-sm" onClick={() => setAdding(a => !a)}>+ Add Source</button>
+      <div style={{padding:24,maxWidth:980}}>
+        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6,flexWrap:"wrap"}}>
+          <div style={{fontWeight:700,fontSize:18,flex:1}}>📡 Sources</div>
+          <button className="btn btn-secondary btn-sm" onClick={() => setPicking(p => !p)}>{picking ? "Close picker" : "+ Add from Telegram"}</button>
+          <button className="btn btn-secondary btn-sm" onClick={load} disabled={dirty} title={dirty ? "Save or discard your changes first" : "Reload sources and your conversation list"}>↻ Refresh</button>
+          {dirty && <button className="btn btn-secondary btn-sm" onClick={() => setDraft(saved)}>Discard</button>}
+          <button className="btn btn-primary btn-sm" onClick={save} disabled={!dirty || saving}>{saving ? "Saving…" : dirty ? "Save changes" : "Saved"}</button>
         </div>
-        {adding && (
-          <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:16,marginBottom:16}}>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
-              <div><label className="field-label">Name</label><input className="field" value={form.name} onChange={e => setF("name",e.target.value)} /></div>
-              <div><label className="field-label">Chat ID / Username</label><input className="field" value={form.chat_id} onChange={e => setF("chat_id",e.target.value)} /></div>
-              <div>
-                <label className="field-label">Type</label>
-                <select className="field" value={form.type} onChange={e => setF("type",e.target.value)}>
-                  <option value="channel">Channel</option>
-                  <option value="group">Group</option>
-                  <option value="saved">Saved Messages</option>
-                  <option value="chat">Chat</option>
-                </select>
-              </div>
-              <div style={{display:"flex",alignItems:"flex-end",paddingBottom:2}}>
-                <label style={{display:"flex",gap:8,alignItems:"center",cursor:"pointer"}}>
-                  <input type="checkbox" checked={form.auto_download} onChange={e => setF("auto_download",e.target.checked)} style={{accentColor:"var(--accent)"}} />
-                  Auto-download
-                </label>
-              </div>
+        <div style={{fontSize:13,color:"var(--muted)",marginBottom:16}}>
+          Choose which Telegram conversations TeleSaved downloads videos from, and set rules for each one. Changes apply after you save.
+        </div>
+
+        {picking && (
+          <div style={panel}>
+            <div style={{fontWeight:600,marginBottom:8}}>Your Telegram conversations</div>
+            {dialogError && <div style={{fontSize:12,color:"var(--warning)",marginBottom:8}}>{dialogError}. You can still add a source by username, ID or link below.</div>}
+            <input className="field" placeholder={`Search ${dialogs.length} conversations…`} value={query} onChange={e => setQuery(e.target.value)} style={{marginBottom:8}} />
+            <div style={{maxHeight:320,overflowY:"auto",border:"1px solid var(--border)",borderRadius:"var(--radius)"}}>
+              {shownDialogs.length === 0 && <div style={{padding:12,fontSize:13,color:"var(--muted)"}}>No conversations match.</div>}
+              {shownDialogs.map(d => {
+                const added = isAdded(d);
+                return (
+                  <div key={`${d.id}-${d.ref}`} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 12px",borderBottom:"1px solid var(--border)"}}>
+                    <span style={{fontSize:16}}>{SOURCE_KIND_ICON[d.kind] || "💬"}</span>
+                    <div style={{flex:1,minWidth:0}}>
+                      <div style={{fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{d.title}</div>
+                      <div style={{fontSize:11.5,color:"var(--muted)"}}>{d.kind} · {d.ref}</div>
+                    </div>
+                    {added
+                      ? <span className="chip chip-muted">Added ✓</span>
+                      : <button className="btn btn-secondary btn-sm" onClick={() => addSource(d.ref, d.title)}>Add</button>}
+                  </div>
+                );
+              })}
             </div>
             <div style={{display:"flex",gap:8,marginTop:10}}>
-              <button className="btn btn-primary btn-sm" onClick={add}>Add</button>
-              <button className="btn btn-secondary btn-sm" onClick={() => setAdding(false)}>Cancel</button>
+              <input className="field" style={{flex:1}} value={manual} onChange={e => setManual(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter") addManual(); }}
+                placeholder="Or type @username, a chat ID like -1001234567890, or a t.me link (comma-separate several)" />
+              <button className="btn btn-secondary btn-sm" onClick={addManual} disabled={!manual.trim()}>Add</button>
             </div>
           </div>
         )}
-        {loading && <div style={{color:"var(--muted)"}}>Loading…</div>}
-        {sources.length === 0 && !loading && (
-          <div className="empty"><div className="empty-icon">📡</div><div className="empty-title">No sources configured</div><div style={{color:"var(--muted)",fontSize:13}}>Add a Telegram channel, group, or chat to start downloading videos.</div></div>
+
+        {refs.length === 0 && (
+          <div className="empty"><div className="empty-icon">📡</div><div className="empty-title">No sources</div>
+            <div style={{color:"var(--muted)",fontSize:13}}>Use “Add from Telegram” to pick a conversation. With none saved, TeleSaved falls back to Saved Messages.</div></div>
         )}
-        {sources.map(s => (
-          <div key={s.id || s.name} style={{display:"flex",alignItems:"center",gap:12,padding:"10px 0",borderBottom:"1px solid var(--border)"}}>
-            <div style={{flex:1}}>
-              <div style={{fontWeight:600}}>{s.name}</div>
-              <div style={{fontSize:12,color:"var(--muted)"}}>{s.type} · {s.chat_id} {s.auto_download ? "· auto-download" : ""}</div>
+
+        {refs.map(ref => {
+          const p = draft[ref];
+          const open = expanded === ref;
+          const isNew = !saved[ref];
+          const stats = pipelines[ref.toLowerCase()];
+          const blocked = p.enabled === false ? "This source is paused" : p.download_videos === false ? "Downloading is off for this source" : "";
+          const unsavedHere = isNew || JSON.stringify(saved[ref]) !== JSON.stringify(p);
+          return (
+            <div key={ref} style={{border:"1px solid var(--border)",borderRadius:"var(--radius)",marginBottom:10,background:open ? "var(--panel-2)" : "transparent"}}>
+              <div onClick={() => setExpanded(open ? null : ref)} style={{display:"flex",alignItems:"center",gap:12,padding:"10px 14px",cursor:"pointer"}}>
+                <span style={{fontSize:16}}>{SOURCE_KIND_ICON[kindOf(ref)] || "💬"}</span>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontWeight:600}}>{p.title || ref} {isNew && <span className="chip chip-orange" style={{marginLeft:6}}>new, unsaved</span>}</div>
+                  <div style={{fontSize:12,color:"var(--muted)"}}>{ref} · {sourceRulesSummary(p)}{stats ? ` · ${stats.videos} videos` : ""}</div>
+                </div>
+                <span className={`pill ${p.enabled !== false ? "pill-green" : "pill-red"}`}>{p.enabled !== false ? "active" : "paused"}</span>
+                <span style={{color:"var(--muted)"}}>{open ? "▾" : "▸"}</span>
+              </div>
+
+              {open && (
+                <div style={{padding:"0 14px 14px"}}>
+                  <div style={sectionLabel}>What to download</div>
+                  <div style={{display:"flex",flexWrap:"wrap",gap:"8px 18px",marginBottom:10}}>
+                    {check(ref, "enabled", "Source active", "Off pauses this source completely")}
+                    {check(ref, "download_videos", "Download videos", "Off keeps the source listed but downloads nothing from it")}
+                    {check(ref, "sync_enabled", "Scan history on startup", "On startup, scan this conversation and download anything new")}
+                    {check(ref, "auto_tag", "Auto-tag", "Let the AI tag new videos from this source")}
+                  </div>
+                  <div style={grid}>
+                    {text(ref, "start_date", "Only messages since", { type: "date", hint: "Skip anything posted before this date." })}
+                    {text(ref, "lookback_days", "Only the last … days", { numeric: true, placeholder: "any age", hint: "Skip messages older than this." })}
+                    {text(ref, "min_size_mb", "Minimum size (MB)", { numeric: true, placeholder: "no minimum" })}
+                    {text(ref, "max_size_mb", "Maximum size (MB)", { numeric: true, placeholder: "no maximum" })}
+                    {text(ref, "max_messages_per_run", "Messages scanned per run", { numeric: true, placeholder: "all", hint: "Newest first. Blank: the startup scan reads all history." })}
+                    {text(ref, "destination_subdir", "Save into subfolder", { placeholder: "default folder", hint: "Inside the download directory." })}
+                  </div>
+
+                  <div style={sectionLabel}>Telegram details to keep</div>
+                  <div style={{display:"flex",flexWrap:"wrap",gap:"8px 18px",marginBottom:10}}>
+                    {check(ref, "preserve_telegram_metadata", "Save metadata file", "Write a metadata sidecar next to each video")}
+                    {check(ref, "preserve_captions", "Captions")}
+                    {check(ref, "preserve_sender", "Sender")}
+                    {check(ref, "preserve_forwards", "Forwards")}
+                    {check(ref, "preserve_replies", "Replies")}
+                    {check(ref, "preserve_reactions", "Reactions")}
+                    {check(ref, "apply_source_tag", "Tag videos with the source", "Add the source tag below to every video from here", true)}
+                  </div>
+                  <div style={grid}>
+                    {text(ref, "title", "Display name")}
+                    {p.apply_source_tag === true && text(ref, "source_tag", "Source tag")}
+                    {text(ref, "notes", "Notes")}
+                  </div>
+
+                  <div style={{display:"flex",alignItems:"flex-end",gap:10,marginTop:16,flexWrap:"wrap"}}>
+                    {canRun && (
+                      <>
+                        <div>
+                          <label className="field-label">Backfill: scan the newest … messages</label>
+                          <input className="field" inputMode="numeric" style={{width:200}}
+                            value={runCounts[ref] != null ? runCounts[ref] : (p.max_messages_per_run || DEFAULT_BACKFILL_MESSAGES)}
+                            onChange={e => setRunCounts(c => ({ ...c, [ref]: e.target.value }))} />
+                        </div>
+                        <button className="btn btn-primary btn-sm" onClick={() => backfill(ref)}
+                          disabled={running === ref || unsavedHere || !!blocked}
+                          title={unsavedHere ? "Save first: a backfill uses the saved rules" : blocked || "Download anything in that range not already in the library"}>
+                          {running === ref ? "Starting…" : "▶ Backfill now"}
+                        </button>
+                      </>
+                    )}
+                    <div style={{flex:1}} />
+                    <button className="btn btn-danger btn-sm" onClick={() => removeSource(ref)}>Remove source</button>
+                  </div>
+                  {canRun && hint(unsavedHere ? "Save your changes to enable backfill." : blocked ? `${blocked}, so a backfill would download nothing.` :
+                    "Backfill rescans this conversation with the rules above. Videos already in the library are skipped.")}
+                  {stats && (
+                    <div style={{display:"flex",flexWrap:"wrap",gap:6,marginTop:10,fontSize:12}}>
+                      <span className="chip chip-muted">{stats.videos} videos</span>
+                      <span className="chip chip-muted">{stats.telegram_metadata} with Telegram details</span>
+                      {stats.latest_message_date && <span className="chip chip-muted">newest {String(stats.latest_message_date).slice(0,10)}</span>}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-            <span className={`pill ${s.active !== false ? "pill-green" : "pill-red"}`}>{s.active !== false ? "active" : "paused"}</span>
+          );
+        })}
+
+        {canRun && meta && (
+          <div style={{...panel,marginTop:20}}>
+            <div style={{fontWeight:600,marginBottom:4}}>Telegram details for existing videos</div>
+            <div style={{fontSize:13,color:"var(--muted)",marginBottom:10}}>
+              {metaSummary.with_telegram_metadata || 0} of {metaSummary.videos || 0} videos ({metaSummary.coverage_percent || 0}%) have their captions, sender and links saved.
+              Backfill fetches them for up to the number of videos below.
+            </div>
+            <div style={{display:"flex",gap:8,alignItems:"center"}}>
+              <input className="field" inputMode="numeric" style={{width:120}} value={metaLimit} onChange={e => setMetaLimit(e.target.value)} />
+              <button className="btn btn-secondary btn-sm" onClick={backfillMetadata} disabled={!metaSummary.missing_telegram_metadata}>Backfill details</button>
+            </div>
           </div>
-        ))}
+        )}
       </div>
     );
   }
@@ -2754,7 +2972,7 @@
               {missing ? "The file is missing, so there is nothing to accept. Skip it, or remove the stale entry from the index." :
                 "Wrong tags? Use Edit Tags to fix them on the video page — saving there also removes it from this queue."}
             </div>
-            {permissions && permissions.includes("tags.manage") && (
+            {hasPerm(permissions, "tags.manage") && (
               <SuggestTagInline path={encodeURIComponent(item.path)} onToast={onToast} />
             )}
           </div>
@@ -3316,7 +3534,7 @@
   function AdminPage({ adminTab, setAdminTab, onToast, permissions }) {
     switch (adminTab) {
       case "dashboard":  return <AdminDashboard onToast={onToast} />;
-      case "sources":    return <AdminSources onToast={onToast} />;
+      case "sources":    return <AdminSources onToast={onToast} permissions={permissions} />;
       case "review":     return <AdminReviewStudio onToast={onToast} permissions={permissions} />;
       case "tags":       return <AdminTagManagement onToast={onToast} />;
       case "scoring":    return <AdminScoring onToast={onToast} />;
