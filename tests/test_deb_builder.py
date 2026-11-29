@@ -178,6 +178,71 @@ def test_start_client_still_points_at_the_login_helper():
     assert "async def start_client" in text and "telesaved-telegram-login" in text
 
 
+def test_upgrade_reuses_unchanged_venv_and_repair_forces_rebuild():
+    text = _builder()
+    installer = _heredoc(text, "RUNTIME_INSTALLER")
+    assert "RUNTIME_FINGERPRINT" in installer and "STAMP_FILE" in installer
+    assert "TELESAVED_FORCE_RUNTIME_REINSTALL" in installer
+    # The stamp is written only after the fresh venv validated, and lives inside the venv.
+    assert installer.index('validate_runtime || fail') < installer.index('> "$STAMP_FILE"')
+    assert 'STAMP_FILE="$VENV_DIR/' in installer
+    assert "TELESAVED_FORCE_RUNTIME_REINSTALL=1 /usr/lib/telesaved/install-runtime.sh" in _heredoc(text, "REPAIR_HELPER")
+
+
+# A stand-in for both /usr/bin/python3 and the venv's python: logs pip calls, makes `-m venv` dirs.
+FAKE_PYTHON = r"""#!/usr/bin/env bash
+if [[ "$1" == "-c" && "$2" == *version_info* ]]; then echo 3.13; exit 0; fi
+if [[ "$1" == "-m" && "$2" == "venv" ]]; then
+    mkdir -p "$3/bin"; cp "$0" "$3/bin/python"; printf '#!/usr/bin/env bash\nexit 0\n' > "$3/bin/whisper"
+    chmod +x "$3/bin/python" "$3/bin/whisper"; exit 0
+fi
+if [[ "$1" == "-m" && "$2" == "pip" ]]; then shift 2; echo "pip $*" >> "$FAKE_PIP_LOG"; exit 0; fi
+if [[ "$1" == "-" ]]; then cat > /dev/null; fi
+exit 0
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="needs a POSIX bash")
+def test_runtime_installer_skips_downloads_when_nothing_changed(tmp_path):
+    app_dir, pip_log = tmp_path / "opt", tmp_path / "pip.log"
+    (app_dir / "telesaved").mkdir(parents=True)
+    (app_dir / "app.py").write_text("")
+    (app_dir / "telesaved" / "x.py").write_text("")
+    requirements = tmp_path / "requirements-runtime.txt"
+    requirements.write_text("aiohttp==3.14.1\n")
+    fake_python = tmp_path / "python3"
+    fake_python.write_text(FAKE_PYTHON)
+    fake_python.chmod(0o755)
+    installer = _heredoc(_builder(), "RUNTIME_INSTALLER")
+    installer = installer.replace('APP_DIR="/opt/telesaved"', f'APP_DIR="{app_dir}"')
+    installer = installer.replace('REQUIREMENTS="/usr/lib/telesaved/requirements-runtime.txt"',
+                                  f'REQUIREMENTS="{requirements}"')
+    installer = installer.replace('LOG_FILE="/var/log/telesaved-runtime-install.log"',
+                                  f'LOG_FILE="{tmp_path / "install.log"}"')
+    script = tmp_path / "install-runtime.sh"
+    script.write_text(installer)
+
+    def run(**env):
+        if pip_log.exists():
+            pip_log.unlink()
+        result = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                                env={**os.environ, "TELESAVED_PYTHON_BIN": str(fake_python),
+                                     "FAKE_PIP_LOG": str(pip_log), **env})
+        assert result.returncode == 0, result.stdout + result.stderr
+        installs = [l for l in pip_log.read_text().splitlines() if l.startswith("pip install")] if pip_log.exists() else []
+        return result.stdout, installs
+
+    out, installs = run()                                    # first install builds the venv
+    assert installs and (app_dir / "venv" / ".telesaved-runtime.sha256").exists()
+    out, installs = run()                                    # unchanged upgrade: no pip installs
+    assert installs == [] and "Reused the existing TeleSaved runtime" in out
+    out, installs = run(TELESAVED_FORCE_RUNTIME_REINSTALL="1")  # repair: always rebuilds
+    assert installs
+    requirements.write_text("aiohttp==3.14.2\n")             # a changed pin: rebuilds
+    out, installs = run()
+    assert installs and "Reused" not in out
+
+
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="needs a POSIX bash")
 def test_builder_and_install_script_parse():
     for script in (BUILDER, os.path.join(REPO, "scripts", "install-telesaved-venv.sh")):
