@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 4.5.17 — Video page tabs fixed (tag confidences, transcripts, scenes), release packages
 
+- `APP_VERSION` → `4.5.17`; README, ROADMAP and sidebar badge updated.
 - **Video page: Tags tab shows confidences** — Each applied tag shows its AI confidence, or "manual" when it has no score, and a new list ranks every AI tag score (`score_rows`), with the applied ones in bold. The edit box was a textarea with the one-line `field` class, which pinned it at 38px so the text spilled out. It is now a fixed 84px box that wraps and scrolls, with a running tag count. The Notes box on the Info tab had the same problem and the same fix.
 - **Video page: Audio tab shows transcripts** — The tab checked for statuses the backend never sends (`none`/`done`/`error` instead of `not_analyzed`/`complete`/`failed`), so it showed nothing for every video. It now handles every audio and transcript status. A finished Whisper transcript shows with SRT/VTT download, an untranscribed video gets **Create transcript**, and it covers no audio track, Whisper unavailable or failed, and missing file, plus quality warnings. It no longer falls back to silence-detection ranges as if they were speech. The run buttons need `content.manage`.
 - **Video page: Scenes tab thumbnails fixed** — `scene_timeline` is an object with a `scenes` list, and `frame_urls` entries are `{url, label}` objects. The tab read them as a plain array and as strings, so every image was `src="[object Object]"`. Scenes now show as a grid with title, start time and length, and clicking one plays the video from that point. A **Detect scenes** button runs detection (`content.manage`), and frame samples render.

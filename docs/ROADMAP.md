@@ -26,6 +26,7 @@ Completed bundle roadmap:
 | 4.5.12 | Tier 2 Modular Refactor: pipeline.py extracted |
 | 4.5.15 | Tier 2 Modular Refactor: COMPLETE (auth.py, jobs.py, sources.py extracted) |
 | 4.5.16 | OIDC single sign-on, Sources page controls, admin screen and packaging fixes |
+| 4.5.17 | Video page tabs fixed (tag confidences, transcripts, scenes), release packages |
 
 Recommended next priorities:
 
