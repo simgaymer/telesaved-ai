@@ -19,6 +19,18 @@
     - All three paths now share `record_tag_change_labels`.
   - **Merging a suggestion into a tag that doesn't exist is refused (400).** It used to approve the suggestion as a new tag, so a typo in the target added a near-duplicate. The target's spelling is matched case-insensitively.
   - **Suggestion list:** each suggestion now carries `thumb_url` and `video_exists`.
+- **AI Tag Studio, phase 1 page.** Administration → Tag Management is now **AI Tag Studio**.
+  - **Tags table:**
+    - each tag's videos, split into AI-decided and set by a person;
+    - a confidence histogram with the threshold marked;
+    - threshold, weight, the edit nudge from recent corrections, and training labels from people (one-by-one vs bulk);
+    - a "manual only" chip on tags with no CLIP prompts, which the AI never assigns.
+
+    Click a tag to see its videos as thumbnails, sorted by confidence or by closeness to the threshold, filtered to tagged or untagged.
+  - **Vocabulary:** create tags; edit label, group, color, hidden and locked; delete custom tags. The delete confirmation says how many videos lose the tag, and how many of those had tags set by a person.
+  - **Suggestions:** a count badge, each suggestion's video thumbnail linking to its page, and **Merge into** as a dropdown of existing tags. It replaces the free-text prompt.
+  - **Display mappings:** a table editor per signal group, replacing the raw JSON box. That box had the one-line `field` class, which fixed it at 38px, and an invalid-JSON check that never fired. Empty or duplicate values block saving with the reason shown.
+  - **Prepare for learning:** shown only while legacy tags lack labels, with the count. It replaces the Legacy Migration tab, and reports how many labels it wrote.
 
 ## 4.5.18 — Faster package upgrades (unchanged Python venv is reused)
 

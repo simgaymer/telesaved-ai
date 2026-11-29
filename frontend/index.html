@@ -3110,100 +3110,376 @@
   }
 
   /* ─────────── AdminTagManagement ─────────── */
-  function AdminTagManagement({ onToast }) {
-    const [suggestions, setSuggestions] = useState([]);
-    const [mappings, setMappings] = useState("");
-    const [tab, setTab] = useState("suggestions");
-    const [savingMappings, setSavingMappings] = useState(false);
-    const [migrating, setMigrating] = useState(false);
-    const [migrateConfirm, setMigrateConfirm] = useState(false);
+  /* ─────────── AI Tag Studio (phase 1) ─────────── */
+  // Spec: _bmad-output/specs/spec-ai-tag-studio/. Data: /api/admin/tag-studio/* (read-only) plus the
+  // existing /api/tags routes for vocabulary edits, suggestions and display mappings.
+  const PERSON_LABELS = ["user_added","user_confirmed","user_corrected","bulk_added","bulk_confirmed","bulk_corrected"];
 
-    async function loadSuggestions() {
-      try { const r = await api("/api/tags/suggestions"); setSuggestions(r.suggestions || r || []); }
-      catch (e) { onToast(e.message, "error"); }
-    }
-    async function loadMappings() {
-      try { const r = await api("/api/tags/mappings"); setMappings(JSON.stringify(r.mappings || {}, null, 2)); }
-      catch (e) { onToast(e.message, "error"); }
-    }
-    useEffect(() => { loadSuggestions(); loadMappings(); }, []);
+  function ScoreHistogram({ hist, max, threshold, width = 150, height = 34 }) {
+    const peak = Math.max(1, ...hist);
+    const bw = width / hist.length;
+    const tx = threshold != null ? Math.min(width, Math.max(0, threshold / max * width)) : null;
+    return (
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
+           aria-label={`Score distribution${threshold != null ? `, threshold ${threshold}` : ""}`} style={{display:"block"}}>
+        {hist.map((n, i) => {
+          const h = n ? Math.max(2, n / peak * (height - 4)) : 0;
+          const above = tx != null && (i + 1) * bw > tx;
+          return <rect key={i} x={i * bw + 0.5} y={height - h} width={Math.max(1, bw - 1)} height={h} rx="1"
+                       fill={above ? "var(--accent)" : "var(--muted)"} opacity={above ? 0.9 : 0.45} />;
+        })}
+        {tx != null && <line x1={tx} x2={tx} y1="0" y2={height} stroke="var(--warning)" strokeWidth="2" strokeDasharray="3 2" />}
+      </svg>
+    );
+  }
 
-    async function approve(id, mergeInto) {
+  function TagStudioDrilldown({ row, histMax, onToast, onClose }) {
+    const [sort, setSort] = useState("score");
+    const [show, setShow] = useState("all");
+    const [data, setData] = useState(null);
+    const [items, setItems] = useState([]);
+    const PAGE = 48;
+    async function load(offset = 0) {
       try {
-        // Backend reads `merge_into` (only honoured for an existing predefined tag); omit it to approve as-is.
-        await api(`/api/tags/suggestions/${id}/approve`, { method: "POST", body: JSON.stringify(mergeInto ? { merge_into: mergeInto } : {}) });
-        onToast("Approved"); loadSuggestions();
+        const r = await api(`/api/admin/tag-studio/tags/${encodeURIComponent(row.tag)}/videos?sort=${sort}&show=${show}&limit=${PAGE}&offset=${offset}`);
+        setData(r);
+        setItems(prev => offset ? [...prev, ...(r.items || [])] : (r.items || []));
       } catch (e) { onToast(e.message, "error"); }
     }
-    async function reject(id) {
-      try { await api(`/api/tags/suggestions/${id}/reject`, { method: "POST" }); onToast("Rejected"); loadSuggestions(); }
+    useEffect(() => { setItems([]); load(0); }, [row.tag, sort, show]);
+    return (
+      <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:14,margin:"6px 0 14px"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:10}}>
+          <div style={{fontWeight:700}}>{row.label}</div>
+          <div style={{fontSize:12,color:"var(--muted)"}}>{data ? `${data.total} video${data.total !== 1 ? "s" : ""}` : "Loading…"} · threshold {row.threshold ?? "—"}</div>
+          <div style={{flex:1}} />
+          <select className="select" value={show} onChange={e => setShow(e.target.value)} style={{height:30}}>
+            <option value="all">All scored videos</option><option value="tagged">Has this tag</option><option value="untagged">Doesn't have it</option>
+          </select>
+          <select className="select" value={sort} onChange={e => setSort(e.target.value)} style={{height:30}}>
+            <option value="score">Highest confidence first</option><option value="threshold">Closest to threshold first</option>
+          </select>
+          <button className="btn btn-secondary btn-sm" onClick={onClose}>Close</button>
+        </div>
+        {items.length === 0 && data && <div style={{color:"var(--muted)",fontSize:13}}>No videos match.</div>}
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:10}}>
+          {items.map(it => (
+            <a key={it.path} href={"#/item/" + encodeURIComponent(it.path)} title={it.path}
+               style={{display:"block",borderRadius:"var(--radius)",overflow:"hidden",background:"var(--panel)",color:"inherit",textDecoration:"none",outline:it.has_tag ? "2px solid var(--accent)" : "none"}}>
+              <img src={it.thumb_url} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }}
+                   style={{width:"100%",aspectRatio:"16/9",objectFit:"cover",display:"block",background:"#0a0e14"}} />
+              <div style={{padding:"5px 7px",fontSize:11}}>
+                <div style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{it.filename}</div>
+                <div style={{display:"flex",justifyContent:"space-between",color:"var(--muted)",marginTop:2}}>
+                  <span>{it.score != null ? it.score.toFixed(3) : "no score"}</span>
+                  <span title={it.decided_by === "person" ? "A person set this video's tags" : "Tags decided by the AI"}>{it.has_tag ? "✓ " : ""}{it.decided_by === "person" ? "👤" : "🤖"}</span>
+                </div>
+              </div>
+            </a>
+          ))}
+        </div>
+        {data && items.length < data.total && (
+          <button className="btn btn-secondary btn-sm" style={{marginTop:10}} onClick={() => load(items.length)}>Load more ({data.total - items.length} left)</button>
+        )}
+      </div>
+    );
+  }
+
+  function TagMetaEditor({ row, onSaved, onCancel, onToast }) {
+    const [form, setForm] = useState({ label: row.label, group: row.group, color: row.color || "", hidden: row.hidden, locked: row.locked });
+    async function save() {
+      try {
+        await api("/api/tags/metadata", { method: "POST", body: JSON.stringify({ metadata: { [row.tag]: form } }) });
+        onToast("Tag updated"); onSaved();
+      } catch (e) { onToast(e.message, "error"); }
+    }
+    return (
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",background:"var(--panel-2)",borderRadius:"var(--radius)",padding:10,margin:"6px 0 12px"}}>
+        <input className="field" value={form.label} onChange={e => setForm(f => ({...f, label: e.target.value}))} placeholder="Label" style={{width:160}} />
+        <input className="field" value={form.group} onChange={e => setForm(f => ({...f, group: e.target.value}))} placeholder="Group" style={{width:130}} />
+        <input type="color" value={form.color || "#6b7280"} onChange={e => setForm(f => ({...f, color: e.target.value}))} title="Color" style={{width:38,height:34,border:"none",background:"none"}} />
+        <label style={{fontSize:13}}><input type="checkbox" checked={form.hidden} onChange={e => setForm(f => ({...f, hidden: e.target.checked}))} /> Hidden</label>
+        <label style={{fontSize:13}}><input type="checkbox" checked={form.locked} onChange={e => setForm(f => ({...f, locked: e.target.checked}))} /> Locked</label>
+        <button className="btn btn-primary btn-sm" onClick={save}>Save</button>
+        <button className="btn btn-secondary btn-sm" onClick={onCancel}>Cancel</button>
+      </div>
+    );
+  }
+
+  function MappingsEditor({ onToast }) {
+    const [groups, setGroups] = useState(null);  // [{name, rows:[{value, label}]}]
+    const [saving, setSaving] = useState(false);
+    async function load() {
+      try {
+        const r = await api("/api/tags/mappings");
+        setGroups(Object.entries(r.mappings || {}).map(([name, map]) => ({
+          name, rows: Object.entries(map || {}).map(([value, label]) => ({ value, label: String(label ?? "") })),
+        })));
+      } catch (e) { onToast(e.message, "error"); }
+    }
+    useEffect(() => { load(); }, []);
+    if (!groups) return <div style={{color:"var(--muted)"}}>Loading…</div>;
+    const problems = [];
+    groups.forEach(g => {
+      const seen = new Set();
+      g.rows.forEach(r => {
+        const v = r.value.trim();
+        if (!v) problems.push(`${g.name}: a row has no signal value`);
+        else if (seen.has(v)) problems.push(`${g.name}: "${v}" appears twice`);
+        if (!r.label.trim()) problems.push(`${g.name}: "${v || "?"}" has no display tag`);
+        seen.add(v);
+      });
+    });
+    const update = (gi, ri, patch) => setGroups(gs => gs.map((g, i) => i !== gi ? g : { ...g, rows: g.rows.map((r, j) => j !== ri ? r : { ...r, ...patch }) }));
+    async function save() {
+      if (problems.length) return;
+      setSaving(true);
+      try {
+        const mappings = Object.fromEntries(groups.map(g => [g.name, Object.fromEntries(g.rows.map(r => [r.value.trim(), r.label.trim()]))]));
+        await api("/api/tags/mappings", { method: "POST", body: JSON.stringify({ mappings }) });
+        onToast("Display mappings saved"); load();
+      } catch (e) { onToast(e.message, "error"); }
+      setSaving(false);
+    }
+    return (
+      <div>
+        <div style={{fontSize:12,color:"var(--muted)",marginBottom:12}}>
+          Which display tag each NudeNet signal value shows as on library cards. Changes apply the next time the library loads.
+        </div>
+        {groups.map((g, gi) => (
+          <div key={g.name} style={{marginBottom:16}}>
+            <div style={{fontWeight:600,fontSize:13,marginBottom:6}}><code>{g.name}</code></div>
+            {g.rows.map((r, ri) => (
+              <div key={ri} style={{display:"flex",gap:8,marginBottom:6,alignItems:"center"}}>
+                <input className="field" value={r.value} onChange={e => update(gi, ri, { value: e.target.value })} placeholder="signal value" style={{width:180,fontFamily:"monospace",fontSize:12}} />
+                <span style={{color:"var(--muted)"}}>→</span>
+                <input className="field" value={r.label} onChange={e => update(gi, ri, { label: e.target.value })} placeholder="display tag" style={{width:200}} />
+                <button className="btn btn-secondary btn-sm" title="Remove" onClick={() => setGroups(gs => gs.map((x, i) => i !== gi ? x : { ...x, rows: x.rows.filter((_, j) => j !== ri) }))}>✕</button>
+              </div>
+            ))}
+            <button className="btn btn-secondary btn-sm" onClick={() => setGroups(gs => gs.map((x, i) => i !== gi ? x : { ...x, rows: [...x.rows, { value: "", label: "" }] }))}>+ Add value</button>
+          </div>
+        ))}
+        {problems.length > 0 && <div style={{color:"var(--danger)",fontSize:12,marginBottom:8}}>Fix before saving: {problems.slice(0, 4).join("; ")}{problems.length > 4 ? "…" : ""}</div>}
+        <div style={{display:"flex",gap:8}}>
+          <button className="btn btn-primary btn-sm" onClick={save} disabled={saving || problems.length > 0}>{saving ? "Saving…" : "Save mappings"}</button>
+          <button className="btn btn-secondary btn-sm" onClick={load} disabled={saving}>Discard changes</button>
+        </div>
+      </div>
+    );
+  }
+
+  function AdminTagManagement({ onToast }) {
+    const [overview, setOverview] = useState(null);
+    const [tab, setTab] = useState("tags");
+    const [filter, setFilter] = useState("");
+    const [openTag, setOpenTag] = useState(null);
+    const [editTag, setEditTag] = useState(null);
+    const [deleteRow, setDeleteRow] = useState(null);
+    const [newTag, setNewTag] = useState({ name: "", group: "Custom" });
+    const [suggestions, setSuggestions] = useState([]);
+    const [mergeTarget, setMergeTarget] = useState({});
+    const [migration, setMigration] = useState(null);
+    const [migrateConfirm, setMigrateConfirm] = useState(false);
+    const [migrating, setMigrating] = useState(false);
+
+    async function loadOverview() {
+      try { setOverview(await api("/api/admin/tag-studio/overview")); } catch (e) { onToast(e.message, "error"); }
+    }
+    async function loadSuggestions() {
+      try { const r = await api("/api/tags/suggestions"); setSuggestions(r.suggestions || []); } catch (e) { onToast(e.message, "error"); }
+    }
+    async function loadMigration() {
+      try { setMigration(await api("/api/admin/tag-studio/migration")); } catch (e) { onToast(e.message, "error"); }
+    }
+    useEffect(() => { loadOverview(); loadSuggestions(); loadMigration(); }, []);
+
+    async function createTag() {
+      const name = newTag.name.trim();
+      if (!name) return;
+      try {
+        await api("/api/tags", { method: "POST", body: JSON.stringify({ tag: name, group: newTag.group.trim() || "Custom" }) });
+        onToast(`Created ${name}`); setNewTag({ name: "", group: newTag.group }); loadOverview();
+      } catch (e) { onToast(e.message, "error"); }
+    }
+    async function deleteTag() {
+      const row = deleteRow; setDeleteRow(null);
+      try {
+        const r = await api(`/api/tags/${encodeURIComponent(row.tag)}`, { method: "DELETE" });
+        onToast(`Deleted ${row.tag}${r.removed_from ? ` and removed it from ${r.removed_from} video${r.removed_from !== 1 ? "s" : ""}` : ""}`);
+        if (openTag === row.tag) setOpenTag(null);
+        loadOverview();
+      } catch (e) { onToast(e.message, "error"); }
+    }
+    async function approve(s, mergeInto) {
+      try {
+        const r = await api(`/api/tags/suggestions/${s.id}/approve`, { method: "POST", body: JSON.stringify(mergeInto ? { merge_into: mergeInto } : {}) });
+        onToast(mergeInto ? `Merged into ${r.tag}` : `Added ${r.tag}`); loadSuggestions(); loadOverview();
+      } catch (e) { onToast(e.message, "error"); }
+    }
+    async function reject(s) {
+      try { await api(`/api/tags/suggestions/${s.id}/reject`, { method: "POST" }); onToast("Rejected"); loadSuggestions(); loadOverview(); }
       catch (e) { onToast(e.message, "error"); }
     }
-    async function saveMappings() {
-      setSavingMappings(true);
-      try {
-        const parsed = JSON.parse(mappings);
-        await api("/api/tags/mappings", { method: "POST", body: JSON.stringify({ mappings: parsed }) });
-        onToast("Mappings saved");
-      } catch (e) { onToast(e.message === "Unexpected token" ? "Invalid JSON" : e.message, "error"); }
-      setSavingMappings(false);
-    }
     async function runMigration() {
-      setMigrateConfirm(false);
-      setMigrating(true);
+      setMigrateConfirm(false); setMigrating(true);
       try {
-        await api("/api/tags/migrate-labels", { method: "POST", body: JSON.stringify({ label_source: "ai_inferred" }) });
-        onToast("Migration complete");
+        const r = await api("/api/tags/migrate-labels", { method: "POST", body: JSON.stringify({ label_source: "ai_inferred" }) });
+        onToast(`Labelled ${r.labels_written} tag${r.labels_written !== 1 ? "s" : ""} on ${r.paths_processed} videos`);
+        loadMigration(); loadOverview();
       } catch (e) { onToast(e.message, "error"); }
       setMigrating(false);
     }
 
+    const rows = (overview?.tags || []).filter(r => !filter || `${r.tag} ${r.label} ${r.group}`.toLowerCase().includes(filter.toLowerCase()));
+    const histMax = overview?.histogram?.max ?? 1.5;
+    const vocabulary = (overview?.tags || []).map(r => r.tag);
+    const pending = overview?.pending_suggestions ?? suggestions.length;
+    const tabBtn = (id, label) => (
+      <button key={id} className={`btn btn-sm ${tab === id ? "btn-primary" : "btn-secondary"}`} onClick={() => setTab(id)}>{label}</button>
+    );
+
     return (
       <div style={{padding:24}}>
-        {migrateConfirm && <ConfirmModal message="Bulk-assign ai_inferred label_source to all legacy tag assignments?" onConfirm={runMigration} onCancel={() => setMigrateConfirm(false)} confirmLabel="Run Migration" confirmClass="btn-warning" />}
-        <div style={{fontWeight:700,fontSize:18,marginBottom:16}}>🏷 Tag Management</div>
-        <div style={{display:"flex",gap:8,marginBottom:16}}>
-          {["suggestions","mappings","migration"].map(t => (
-            <button key={t} className={`btn btn-sm ${tab===t?"btn-primary":"btn-secondary"}`} onClick={() => setTab(t)}>
-              {t === "suggestions" ? "Pending Suggestions" : t === "mappings" ? "Display Mappings" : "Legacy Migration"}
-            </button>
-          ))}
+        {migrateConfirm && <ConfirmModal message={`Label ${migration?.unlabeled_tags ?? 0} legacy tag assignments as AI-decided so corrections to them can teach the AI?`} onConfirm={runMigration} onCancel={() => setMigrateConfirm(false)} confirmLabel="Prepare" confirmClass="btn-primary" />}
+        {deleteRow && <ConfirmModal message={deleteRow.videos.total > 0 ? `Delete "${deleteRow.tag}" and remove it from ${deleteRow.videos.total} video${deleteRow.videos.total !== 1 ? "s" : ""} (including ${deleteRow.videos.person} with tags a person set)? This can't be undone.` : `Delete "${deleteRow.tag}"? No videos have it.`}
+                                    onConfirm={deleteTag} onCancel={() => setDeleteRow(null)} confirmLabel="Delete" confirmClass="btn-danger" />}
+        <div style={{display:"flex",alignItems:"baseline",gap:12,flexWrap:"wrap",marginBottom:4}}>
+          <div style={{fontWeight:700,fontSize:18}}>🧠 AI Tag Studio</div>
+          {overview && <div style={{fontSize:12,color:"var(--muted)"}}>{overview.tags.length} tags · {overview.videos} videos</div>}
         </div>
+        <div style={{fontSize:12,color:"var(--muted)",marginBottom:16}}>How the AI tags your library, and how people's corrections are shaping it.</div>
+        <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
+          {tabBtn("tags", "Tags")}
+          {tabBtn("suggestions", <>Suggestions {pending > 0 && <span className="chip chip-orange" style={{marginLeft:4}}>{pending}</span>}</>)}
+          {tabBtn("mappings", "Display mappings")}
+          {migration && migration.unlabeled_tags > 0 && tabBtn("prepare", <>Prepare for learning <span className="chip chip-orange" style={{marginLeft:4}}>{migration.unlabeled_tags}</span></>)}
+        </div>
+
+        {tab === "tags" && (
+          !overview ? <div style={{color:"var(--muted)"}}>Loading…</div> : (
+          <div>
+            <div style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap",alignItems:"center"}}>
+              <input className="field" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Filter tags…" style={{width:200}} />
+              <div style={{flex:1}} />
+              <input className="field" value={newTag.name} onChange={e => setNewTag(t => ({...t, name: e.target.value}))} onKeyDown={e => e.key === "Enter" && createTag()} placeholder="New tag name" style={{width:160}} />
+              <input className="field" value={newTag.group} onChange={e => setNewTag(t => ({...t, group: e.target.value}))} placeholder="Group" style={{width:110}} />
+              <button className="btn btn-primary btn-sm" onClick={createTag} disabled={!newTag.name.trim()}>+ Add tag</button>
+            </div>
+            <div style={{overflowX:"auto"}}>
+              <table style={{width:"100%",fontSize:13,borderCollapse:"collapse",minWidth:820}}>
+                <thead>
+                  <tr style={{color:"var(--muted)",textAlign:"left",fontSize:11,textTransform:"uppercase",letterSpacing:".04em"}}>
+                    <th style={{padding:"6px 8px"}}>Tag</th>
+                    <th title="Videos with this tag: decided by the AI vs. set by a person">Videos (🤖 / 👤)</th>
+                    <th title="How confident the AI was across all scored videos. Dashed line: threshold; highlighted bars are above it.">Confidence</th>
+                    <th>Threshold</th><th>Weight</th>
+                    <th title="Nudge from people's recent edits, applied when a video is tagged (±0.08 max)">Edit nudge</th>
+                    <th title="Training labels from people: one-by-one / in bulk">People's labels</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map(r => {
+                    const person = PERSON_LABELS.reduce((n, k) => n + (r.labels[k] || 0), 0);
+                    const bulk = (r.labels.bulk_added || 0) + (r.labels.bulk_confirmed || 0) + (r.labels.bulk_corrected || 0);
+                    const total = r.videos.total || 0;
+                    return (
+                      <React.Fragment key={r.tag}>
+                        <tr style={{borderTop:"1px solid var(--border)",cursor:"pointer",background:openTag === r.tag ? "var(--panel-2)" : undefined}}
+                            onClick={() => setOpenTag(openTag === r.tag ? null : r.tag)}>
+                          <td style={{padding:"8px"}}>
+                            <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
+                              <span style={{width:9,height:9,borderRadius:"50%",background:r.color || "var(--muted)",flexShrink:0}} />
+                              <span style={{fontWeight:600,opacity:r.hidden ? 0.55 : 1}}>{r.label}</span>
+                              {r.label !== r.tag && <span style={{fontSize:11,color:"var(--muted)"}}>({r.tag})</span>}
+                              <span className="chip chip-muted">{r.group}</span>
+                              {r.hidden && <span className="chip chip-muted">hidden</span>}
+                              {r.locked && <span className="chip chip-muted">🔒</span>}
+                              {!r.ai_scored && <span className="chip chip-orange" title="This tag has no CLIP prompts, so the AI never assigns it. Only people can.">manual only</span>}
+                            </div>
+                          </td>
+                          <td style={{minWidth:120}}>
+                            <div style={{fontVariantNumeric:"tabular-nums"}}>{total} <span style={{color:"var(--muted)",fontSize:12}}>({r.videos.ai} / {r.videos.person})</span></div>
+                            {total > 0 && (
+                              <div style={{display:"flex",height:4,borderRadius:2,overflow:"hidden",marginTop:3,width:100,background:"var(--border)"}}>
+                                <div style={{width:`${r.videos.ai / total * 100}%`,background:"var(--accent)"}} />
+                                <div style={{width:`${r.videos.person / total * 100}%`,background:"var(--warning)"}} />
+                              </div>
+                            )}
+                          </td>
+                          <td>{r.scores.count > 0
+                            ? <div title={`${r.scores.count} scored · mean ${r.scores.mean}`}><ScoreHistogram hist={r.scores.histogram} max={histMax} threshold={r.threshold} /></div>
+                            : <span style={{color:"var(--muted)",fontSize:12}}>no scores</span>}</td>
+                          <td style={{fontVariantNumeric:"tabular-nums"}}>{r.threshold ?? "—"}</td>
+                          <td style={{fontVariantNumeric:"tabular-nums"}}>{r.weight ?? "—"}</td>
+                          <td style={{fontVariantNumeric:"tabular-nums",color:r.feedback_bias > 0 ? "var(--accent)" : r.feedback_bias < 0 ? "var(--danger)" : "var(--muted)"}}>
+                            {r.feedback_bias > 0 ? "+" : ""}{r.feedback_bias.toFixed(2)}
+                          </td>
+                          <td style={{fontVariantNumeric:"tabular-nums"}}>{person}{bulk > 0 && <span style={{color:"var(--muted)",fontSize:12}}> ({person - bulk} / {bulk} bulk)</span>}</td>
+                          <td style={{whiteSpace:"nowrap"}} onClick={e => e.stopPropagation()}>
+                            <button className="btn btn-secondary btn-sm" onClick={() => setEditTag(editTag === r.tag ? null : r.tag)} title="Edit label, group, color">✎</button>
+                            {r.custom && <button className="btn btn-danger btn-sm" style={{marginLeft:4}} onClick={() => setDeleteRow(r)} title="Delete this custom tag">🗑</button>}
+                          </td>
+                        </tr>
+                        {editTag === r.tag && (
+                          <tr><td colSpan={8}><TagMetaEditor row={r} onToast={onToast} onCancel={() => setEditTag(null)} onSaved={() => { setEditTag(null); loadOverview(); }} /></td></tr>
+                        )}
+                        {openTag === r.tag && (
+                          <tr><td colSpan={8}><TagStudioDrilldown row={r} histMax={histMax} onToast={onToast} onClose={() => setOpenTag(null)} /></td></tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {rows.length === 0 && <div style={{color:"var(--muted)",padding:12}}>No tags match "{filter}".</div>}
+            </div>
+            <div style={{fontSize:11,color:"var(--muted)",marginTop:10}}>
+              Click a tag to see its videos. Threshold and weight editing, live previews and learning come in the next phases. For now, Scoring still edits them.
+            </div>
+          </div>
+          )
+        )}
 
         {tab === "suggestions" && (
           suggestions.length === 0 ? (
             <div className="empty"><div className="empty-icon">✓</div><div className="empty-title">No pending suggestions</div></div>
           ) : suggestions.map(s => (
             <div key={s.id} className="suggestion-row">
-              <div style={{flex:1}}>
+              {s.thumb_url && (
+                <a href={"#/item/" + encodeURIComponent(s.video_path)} title="Open the video" style={{flexShrink:0}}>
+                  <img src={s.thumb_url} alt="" onError={e => { e.currentTarget.style.visibility = "hidden"; }}
+                       style={{width:96,aspectRatio:"16/9",objectFit:"cover",borderRadius:6,display:"block",background:"#0a0e14"}} />
+                </a>
+              )}
+              <div style={{flex:1,minWidth:160}}>
                 <div style={{fontWeight:600}}>{s.tag}</div>
-                <div style={{fontSize:12,color:"var(--muted)"}}>Suggested by {s.suggested_by || "user"} · {s.video_path || ""}</div>
+                <div style={{fontSize:12,color:"var(--muted)"}}>Suggested by {s.suggested_by || "user"}{!s.video_exists && s.video_path ? " · video no longer in library" : ""}</div>
               </div>
-              <button className="btn btn-primary btn-sm" onClick={() => approve(s.id)}>Approve</button>
-              <button className="btn btn-secondary btn-sm" onClick={() => {
-                const canonical = prompt("Merge into existing tag (leave blank to approve as-is):", "");
-                if (canonical !== null) approve(s.id, canonical.trim() || undefined);
-              }}>Merge</button>
-              <button className="btn btn-danger btn-sm" onClick={() => reject(s.id)}>Reject</button>
+              <button className="btn btn-primary btn-sm" onClick={() => approve(s)}>Add as new tag</button>
+              <select className="select" value={mergeTarget[s.id] || ""} onChange={e => setMergeTarget(m => ({...m, [s.id]: e.target.value}))} style={{height:30,maxWidth:180}}>
+                <option value="">Merge into…</option>
+                {vocabulary.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+              <button className="btn btn-secondary btn-sm" disabled={!mergeTarget[s.id]} onClick={() => approve(s, mergeTarget[s.id])}>Merge</button>
+              <button className="btn btn-danger btn-sm" onClick={() => reject(s)}>Reject</button>
             </div>
           ))
         )}
 
-        {tab === "mappings" && (
-          <div>
-            <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>Edit the JSON mapping of ai_signals values to display tags. Changes take effect on next library load.</div>
-            <textarea className="field" rows={16} value={mappings} onChange={e => setMappings(e.target.value)} style={{fontFamily:"monospace",fontSize:12,resize:"vertical"}} />
-            <button className="btn btn-primary btn-sm" style={{marginTop:8}} onClick={saveMappings} disabled={savingMappings}>Save Mappings</button>
-          </div>
-        )}
+        {tab === "mappings" && <MappingsEditor onToast={onToast} />}
 
-        {tab === "migration" && (
-          <div>
-            <div style={{marginBottom:12,color:"var(--muted)",fontSize:13}}>
-              Bulk-assign <code>label_source</code> to legacy video tags that predate v4.5.0. This is a one-time convenience tool — it does not affect normal app operation.
+        {tab === "prepare" && migration && (
+          <div style={{maxWidth:620}}>
+            <div style={{fontWeight:600,marginBottom:8}}>Prepare your library for learning</div>
+            <div style={{fontSize:13,color:"var(--muted)",marginBottom:12,lineHeight:1.6}}>
+              {migration.unlabeled_tags} tag assignment{migration.unlabeled_tags !== 1 ? "s" : ""} on {migration.videos} video{migration.videos !== 1 ? "s" : ""} predate
+              training labels (from before 4.5.0). When someone removes one of those tags, nothing records that the AI was wrong.
+              This one-time step marks them as AI-decided, so corrections to them teach the AI like any other.
             </div>
-            <button className="btn btn-warning btn-sm" onClick={() => setMigrateConfirm(true)} disabled={migrating}>
-              {migrating ? "Running…" : "Mark all legacy tags as ai_inferred"}
+            <button className="btn btn-primary btn-sm" onClick={() => setMigrateConfirm(true)} disabled={migrating}>
+              {migrating ? "Working…" : `Prepare ${migration.unlabeled_tags} legacy tag${migration.unlabeled_tags !== 1 ? "s" : ""}`}
             </button>
           </div>
         )}
