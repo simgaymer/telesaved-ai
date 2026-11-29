@@ -18,6 +18,9 @@ leave it able to build a working package. In the same change:
   sidebar badge and "What's new" text in `frontend/index.html`, the version line and `apt install`
   examples in `README.md`, the table in `docs/ROADMAP.md` and the `CHANGELOG.md` heading.
   `test_version_strings_match_app_version` checks the first two.
+- **Release**: tag the merged version bump `vX.Y.Z` and publish a GitHub release. The
+  `release-package.yml` workflow builds the `.deb` from that tag and attaches it; it fails if the
+  tag and `APP_VERSION` differ.
 - **New command, service setting or install step**: change the builder's helper scripts, systemd
   unit and `install-runtime.sh`, not only `systemd/` or `scripts/`.
 

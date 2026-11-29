@@ -1,0 +1,44 @@
+name: Release package
+
+# Build the .deb from the release's tag and attach it to the GitHub release.
+# Runs when a release is published; run it by hand to (re)attach the package to an existing release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach, e.g. v4.5.16"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag '$TAG' is not vX.Y.Z" >&2; exit 1; }
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Check the tag matches APP_VERSION
+        run: |
+          app_version="$(python3 -c 'import ast; t = ast.parse(open("app.py").read()); print(next(n.value.value for n in t.body if isinstance(n, ast.Assign) and any(getattr(x, "id", None) == "APP_VERSION" for x in n.targets)))')"
+          [ "v$app_version" = "$TAG" ] || { echo "Tag $TAG but app.py APP_VERSION is $app_version" >&2; exit 1; }
+      - name: Build the package
+        run: sudo SOURCE_DIR="$GITHUB_WORKSPACE" OUTPUT_DIR="$RUNNER_TEMP/dist" bash build-telesaved-deb.sh
+      - name: Attach it to the release
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          deb="telesaved-ai_${TAG#v}_all.deb"
+          [ -f "$deb" ] || { ls -la; echo "$deb was not built" >&2; exit 1; }
+          sha256sum "$deb" > "$deb.sha256"
+          gh release upload "$TAG" "$deb" "$deb.sha256" --clobber --repo "$GITHUB_REPOSITORY"
