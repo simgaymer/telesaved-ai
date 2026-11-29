@@ -1945,6 +1945,25 @@ def write_ai_tag_labels(rel_path, tag_list):                        return _stat
 def get_tag_labels(rel_path):                                       return _state.get_tag_labels(rel_path)
 def migrate_legacy_tag_labels(rel_path, label_source="ai_inferred", tag_map=None):
     return _state.migrate_legacy_tag_labels(rel_path, label_source=label_source, tag_map=tag_map)
+import telesaved.tag_studio as _tag_studio
+def record_tag_change_labels(rel_path, original_tags, selected_tags, bulk=False):
+    """Write the training labels for a person's tag change. Every place a person changes a video's
+    tags (item page, Review Studio single and batch) goes through here so they write the same rows."""
+    try:
+        existing = get_tag_labels(rel_path)
+        for tag, source in _tag_studio.labels_for_tag_change(original_tags, selected_tags, existing, bulk=bulk).items():
+            write_tag_label(rel_path, tag, source)
+    except Exception as e:
+        logger.warning("Failed to write tag labels for %s: %s", rel_path, e)
+def all_tag_labels():
+    """{path: {tag: label_source}} for every label row."""
+    out = {}
+    try:
+        for row in _state.export_tag_labels():
+            out.setdefault(row["path"], {})[row["tag"]] = row["label_source"]
+    except Exception as e:
+        logger.warning("Could not read tag labels: %s", e)
+    return out
 def write_legacy_state_snapshot(ids, hashes, tag_map, score_map, embedding_map, metadata_map):
     return _state.write_legacy_state_snapshot(ids, hashes, tag_map, score_map, embedding_map, metadata_map)
 def sqlite_backend_info():                                          return _state.sqlite_backend_info()
@@ -3308,6 +3327,7 @@ def apply_review_studio_batch(paths, action, selected_tags=None, note=""):
             if action == "accept":
                 current = list(get_effective_tags(rel_path))
                 set_manual_override(rel_path, current, tags.get(rel_path, []))
+                record_tag_change_labels(rel_path, tags.get(rel_path, []), current, bulk=True)
                 review_skip_map().pop(rel_path, None)
                 changed += 1
             elif action == "skip":
@@ -3324,15 +3344,18 @@ def apply_review_studio_batch(paths, action, selected_tags=None, note=""):
                 current = list(get_effective_tags(rel_path))
                 merged = sanitize_tags(current + [tag for tag in selected_tags if tag not in current])
                 set_manual_override(rel_path, merged, tags.get(rel_path, []))
+                record_tag_change_labels(rel_path, tags.get(rel_path, []), merged, bulk=True)
                 review_skip_map().pop(rel_path, None)
                 changed += 1
             elif action == "set_tags":
                 set_manual_override(rel_path, selected_tags, tags.get(rel_path, []))
+                record_tag_change_labels(rel_path, tags.get(rel_path, []), selected_tags, bulk=True)
                 review_skip_map().pop(rel_path, None)
                 changed += 1
             elif action == "remove_tags":
                 current = [tag for tag in get_effective_tags(rel_path) if tag not in selected_tags]
                 set_manual_override(rel_path, current, tags.get(rel_path, []))
+                record_tag_change_labels(rel_path, tags.get(rel_path, []), current, bulk=True)
                 changed += 1
             elif action == "note":
                 metadata_store.setdefault(rel_path, {})["review_studio_note"] = str(note or "")[:2000]
@@ -6613,9 +6636,14 @@ async def api_tags_suggest(request):
 async def api_tags_suggestions_list(request):
     """List pending tag suggestions. Admin only."""
     status_filter = request.query.get("status", "pending")
+    suggestions = _state.list_suggestions(status_filter)
+    for row in suggestions:
+        video = row.get("video_path") or ""
+        row["thumb_url"] = f"/thumbs/{thumb_rel_path_for_file(video)}" if video else ""
+        row["video_exists"] = video in tags
     return web.json_response({
         "ok": True,
-        "suggestions": _state.list_suggestions(status_filter),
+        "suggestions": suggestions,
     })
 
 @routes.post("/api/tags/suggestions/{suggestion_id}/approve")
@@ -6636,7 +6664,14 @@ async def api_tags_suggestion_approve(request):
         return web.json_response({"ok": False, "error": "Suggestion not found or already actioned"}, status=404)
     approved_tag = normalize_tag_name(data.get("tag") or row["tag"])
     merge_into = normalize_tag_name(data.get("merge_into") or "")
-    final_tag = merge_into if merge_into and merge_into.lower() in {t.lower() for t in PREDEFINED_TAGS} else approved_tag
+    # A merge target must already exist. This used to fall back to approving the suggestion as a
+    # new tag, so a typo in the target quietly added a near-duplicate to the vocabulary.
+    if merge_into:
+        existing = {t.lower(): t for t in PREDEFINED_TAGS}
+        if merge_into.lower() not in existing:
+            return web.json_response({"ok": False, "error": f"No tag named '{merge_into}' to merge into"}, status=400)
+        merge_into = existing[merge_into.lower()]
+    final_tag = merge_into or approved_tag
     # Add to vocabulary if not merging into an existing tag.
     if final_tag.lower() not in {t.lower() for t in PREDEFINED_TAGS}:
         custom = get_custom_tags()
@@ -6718,6 +6753,49 @@ async def api_tags_labels_export(request):
     except Exception as e:
         return web.json_response({"ok": False, "error": str(e)}, status=500)
 
+# ── AI Tag Studio (phase 1, read-only). /api/admin/* requires system.admin. ──
+def _tag_studio_paths(request):
+    user = auth_current_user(request)
+    return [p for p in tags if user_can_access_path(user, p)]
+@routes.get("/api/admin/tag-studio/overview")
+async def api_tag_studio_overview(request):
+    refresh_tag_globals()
+    paths = _tag_studio_paths(request)
+    payload = await asyncio.to_thread(
+        _tag_studio.build_overview, paths,
+        ai_tags=tags, overrides=feedback_data.get("manual_overrides", {}), scores=scores_store,
+        labels=all_tag_labels(), vocabulary=list(PREDEFINED_TAGS),
+        metadata=settings_data.get("tag_metadata", {}) or {}, system_tags=set(SYSTEM_TAGS),
+        custom_tags=set(get_custom_tags()), prompts=PROMPTS, weights=TAG_WEIGHTS,
+        thresholds=TAG_THRESHOLDS, bias=compute_feedback_bias(),
+    )
+    payload["pending_suggestions"] = len(_state.list_suggestions("pending"))
+    payload["ok"] = True
+    return web.json_response(payload)
+@routes.get("/api/admin/tag-studio/tags/{tag}/videos")
+async def api_tag_studio_tag_videos(request):
+    tag = unquote(request.match_info["tag"])
+    if tag not in PREDEFINED_TAGS:
+        return web.json_response({"ok": False, "error": "Unknown tag"}, status=404)
+    q = request.query
+    try:
+        limit, offset = int(q.get("limit", "60")), int(q.get("offset", "0"))
+    except ValueError:
+        return web.json_response({"ok": False, "error": "limit and offset must be numbers"}, status=400)
+    result = _tag_studio.tag_videos(
+        tag, _tag_studio_paths(request), ai_tags=tags, overrides=feedback_data.get("manual_overrides", {}),
+        scores=scores_store, labels=all_tag_labels(), threshold=TAG_THRESHOLDS.get(tag),
+        show=q.get("show", "all"), sort=q.get("sort", "score"), limit=limit, offset=offset,
+    )
+    for item in result["items"]:
+        item["filename"] = short_name(item["path"])
+        item["thumb_url"] = f"/thumbs/{thumb_rel_path_for_file(item['path'])}"
+    result["ok"] = True
+    return web.json_response(result)
+@routes.get("/api/admin/tag-studio/migration")
+async def api_tag_studio_migration_preview(request):
+    preview = _tag_studio.migration_preview(list(tags.keys()), ai_tags=tags, labels=all_tag_labels())
+    return web.json_response({"ok": True, **preview})
 @routes.get("/api/tags/mappings")
 async def api_tags_mappings_get(request):
     """Return current tag mappings. Loads fresh from disk each call (hot-reload)."""
@@ -8088,21 +8166,7 @@ async def api_item_tags_save(request):
     set_manual_override(rel_path, selected, original_tags)
     if resolve_rule_review_flags(rel_path):
         save_state()
-    # Write label_source rows for the user's tag changes.
-    try:
-        original_set = set(original_tags)
-        selected_set = set(selected)
-        existing_labels = get_tag_labels(rel_path)
-        for t in selected_set:
-            if t not in original_set:
-                write_tag_label(rel_path, t, "user_added")
-            elif existing_labels.get(t) == "ai_inferred":
-                write_tag_label(rel_path, t, "user_confirmed")
-        for t in original_set - selected_set:
-            if existing_labels.get(t) == "ai_inferred":
-                write_tag_label(rel_path, t, "user_corrected")
-    except Exception as _lbl_err:
-        logger.warning("Failed to write tag labels for %s: %s", rel_path, _lbl_err)
+    record_tag_change_labels(rel_path, original_tags, selected)
     return web.json_response({"ok": True})
 @routes.post("/api/item/{path:.*}/tags/clear")
 async def api_item_tags_clear(request):
@@ -8240,6 +8304,7 @@ async def api_review_accept(request):
         return web.json_response({"ok": False, "error": "File not found in index"}, status=404)
     current = list(get_effective_tags(rel_path))
     set_manual_override(rel_path, current, tags.get(rel_path, []))
+    record_tag_change_labels(rel_path, tags.get(rel_path, []), current)
     review_skip_map().pop(rel_path, None)
     save_feedback()
     if resolve_rule_review_flags(rel_path):

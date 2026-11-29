@@ -11,7 +11,9 @@ The input is the stored per-video CLIP embedding (`embeddings_store`). Videos wi
 | `user_added` | Person added the tag | positive | 1.0 |
 | `user_confirmed` | Person kept an AI tag, or approved a single proposal or suggestion | positive | 1.0 |
 | `user_corrected` | Person removed an AI tag | negative | 1.0 |
-| `bulk_confirmed` *(new)* | Approved as part of a batch of proposals | positive | bulk weight, 0.5–0.67, default 0.6 |
+| `bulk_confirmed` *(new)* | Kept or approved as part of a batch (batch proposals, Review Studio batch Accept) | positive | bulk weight, 0.5–0.67, default 0.6 |
+| `bulk_added` *(new)* | Added by a batch tag action | positive | bulk weight |
+| `bulk_corrected` *(new)* | Removed by a batch tag action | negative | bulk weight |
 | proposal rejected *(new)* | Person rejected a proposed add, or kept a tag a proposal wanted to remove | negative for a rejected add; positive for a rejected removal *(proposed)* | 1.0 |
 | `ai_inferred` | AI's own decision | **never used** | — |
 
