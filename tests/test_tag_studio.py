@@ -109,11 +109,18 @@ async def test_overview_endpoint(client, make_user, headers, indexed, app_module
     assert resp.status == 200, await resp.text()
     body = await resp.json()
     row = next(r for r in body["tags"] if r["tag"] == tag)
-    for key in ("videos", "scores", "labels", "weight", "threshold", "feedback_bias", "ai_scored", "unlabeled"):
-        assert key in row
+    # Every key AdminTagManagement reads (frontend/index.html).
+    for key in ("tag", "label", "group", "color", "hidden", "locked", "custom", "ai_scored", "videos",
+                "scores", "labels", "weight", "threshold", "feedback_bias", "unlabeled"):
+        assert key in row, key
+    assert set(row["videos"]) >= {"total", "ai", "person"}
+    assert set(row["scores"]) >= {"count", "mean", "histogram"}
+    assert set(row["labels"]) >= {"user_added", "user_confirmed", "user_corrected",
+                                  "bulk_added", "bulk_confirmed", "bulk_corrected"}
     assert row["videos"]["total"] >= 1
-    assert body["histogram"]["bins"] == len(row["scores"]["histogram"])
-    assert "pending_suggestions" in body
+    assert body["histogram"]["bins"] == len(row["scores"]["histogram"]) and "max" in body["histogram"]
+    for key in ("pending_suggestions", "videos"):
+        assert key in body
 
 
 async def test_overview_needs_system_admin(client, make_user, headers):
@@ -132,6 +139,9 @@ async def test_drilldown_endpoint(client, make_user, headers, indexed, app_modul
     assert [i["path"] for i in mine] == ["zz-studio/high.mp4", "zz-studio/low.mp4"]
     assert mine[0]["has_tag"] and not mine[1]["has_tag"]
     assert mine[0]["thumb_url"].startswith("/thumbs/") and mine[0]["filename"]
+    for key in ("path", "score", "has_tag", "decided_by"):   # read by TagStudioDrilldown
+        assert key in mine[0]
+    assert "total" in body
     missing = await client.get("/api/admin/tag-studio/tags/NoSuchTag/videos", headers=headers(make_user("Admin")))
     assert missing.status == 404
 
