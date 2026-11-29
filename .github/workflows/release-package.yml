@@ -37,6 +37,8 @@ jobs:
         run: sudo SOURCE_DIR="$GITHUB_WORKSPACE" OUTPUT_DIR="$RUNNER_TEMP/dist" bash build-telesaved-deb.sh
       - name: Attach it to the release
         run: |
+          # The builder runs as root, so its output directory is root-owned.
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/dist"
           cd "$RUNNER_TEMP/dist"
           deb="telesaved-ai_${TAG#v}_all.deb"
           [ -f "$deb" ] || { ls -la; echo "$deb was not built" >&2; exit 1; }
