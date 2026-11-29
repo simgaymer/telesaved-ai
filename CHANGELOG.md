@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 4.5.19 — AI Tag Studio, phase 1 (see the AI; Review Studio records training labels)
 
+- `APP_VERSION` → `4.5.19`; README, ROADMAP and sidebar badge updated.
 - **AI Tag Studio, phase 1 backend** (spec: `_bmad-output/specs/spec-ai-tag-studio/`)
   - **New `telesaved/tag_studio.py`.** Pure functions behind three read-only endpoints, all `system.admin` and filtered by the requester's source grants:
     - `GET /api/admin/tag-studio/overview`: one row per tag, with:

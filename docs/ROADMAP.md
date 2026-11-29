@@ -28,6 +28,7 @@ Completed bundle roadmap:
 | 4.5.16 | OIDC single sign-on, Sources page controls, admin screen and packaging fixes |
 | 4.5.17 | Video page tabs fixed (tag confidences, transcripts, scenes), release packages |
 | 4.5.18 | Faster package upgrades (unchanged Python venv is reused) |
+| 4.5.19 | AI Tag Studio, phase 1 (see the AI; Review Studio records training labels) |
 
 Recommended next priorities:
 
