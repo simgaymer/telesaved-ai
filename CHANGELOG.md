@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Releases carry the `.deb`** — New `release-package.yml` workflow: publishing a GitHub release builds `telesaved-ai_<version>_all.deb` from the release tag and attaches it with a `.sha256` checksum. It refuses a tag that doesn't match `APP_VERSION`. Run it by hand with a tag to attach the package to an existing release.
+
 ## 4.5.16 — OIDC single sign-on, Sources page controls, admin screen and packaging fixes
 
 - **Old 4.4.3-2 builder removed** — `build-telesaved-deb-4.4.3-2.sh` is gone; `build-telesaved-deb.sh` is the only package builder.
