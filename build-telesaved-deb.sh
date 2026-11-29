@@ -306,43 +306,16 @@ case "$PYTHON_VERSION" in
         ;;
 esac
 
-info "Preparing TeleSaved Python $PYTHON_VERSION virtual environment"
-rm -rf "$BACKUP_VENV"
-if [[ -d "$VENV_DIR" ]]; then
-    mv "$VENV_DIR" "$BACKUP_VENV"
-fi
-
-"$PYTHON_BIN" -m venv "$VENV_DIR"
 PYTHON="$VENV_DIR/bin/python"
 PIP=("$PYTHON" -m pip)
 
-info "Installing compatible Python packaging tools"
-# PyTorch 2.13 requires setuptools >=77.0.3. OpenAI CLIP's legacy setup.py
-# still requires pkg_resources, so setuptools must remain below 81.
-"${PIP[@]}" install --upgrade \
-    "pip==26.1.2" \
-    "setuptools==80.9.0" \
-    "wheel==0.47.0" \
-    "packaging==26.2"
+# Validate a venv. Every step ends in `|| return 1` because errexit is off inside an `if`.
+validate_runtime() {
+    info "Validating Python dependency consistency"
+    "${PIP[@]}" check || return 1
 
-info "Installing CPU-only PyTorch and torchvision"
-"${PIP[@]}" install --upgrade \
-    --index-url "$TORCH_INDEX_URL" \
-    "torch==2.13.0+cpu" \
-    "torchvision==0.28.0+cpu"
-
-info "Installing OpenAI CLIP"
-"${PIP[@]}" install --no-build-isolation \
-    "git+https://github.com/openai/CLIP.git@d50d76daa670286dd6cacf3bcd80b5e4823fc8e1"
-
-info "Installing TeleSaved runtime dependencies"
-"${PIP[@]}" install --upgrade -r "$REQUIREMENTS"
-
-info "Validating Python dependency consistency"
-"${PIP[@]}" check
-
-info "Validating TeleSaved imports"
-"$PYTHON" - <<'PY'
+    info "Validating TeleSaved imports"
+    "$PYTHON" - <<'PY' || return 1
 import sys
 import aiohttp
 import telethon
@@ -375,18 +348,72 @@ print("Whisper:", whisper.__file__)
 assert torch.cuda.is_available() is False, "CPU package unexpectedly reports CUDA available"
 PY
 
-info "Checking the optional NudeNet detector"
-# The app runs without NudeNet (adult-content classification is then off), so this only warns.
-if "$PYTHON" -c 'import nudenet' >/dev/null 2>&1; then
-    printf 'NudeNet: available\n'
-else
-    printf '[WARN] NudeNet did not import; adult-content classification will be disabled.\n' >&2
+    info "Checking the optional NudeNet detector"
+    # The app runs without NudeNet (adult-content classification is then off), so this only warns.
+    if "$PYTHON" -c 'import nudenet' >/dev/null 2>&1; then
+        printf 'NudeNet: available\n'
+    else
+        printf '[WARN] NudeNet did not import; adult-content classification will be disabled.\n' >&2
+    fi
+
+    info "Validating application syntax and Whisper CLI"
+    "$PYTHON" -m py_compile "$APP_DIR/app.py" "$APP_DIR"/telesaved/*.py || return 1
+    "$VENV_DIR/bin/whisper" --help >/dev/null || return 1
+}
+
+# Everything that decides what goes into the venv: this script (pip/torch/CLIP pins), the runtime
+# requirements, the Python minor version and the CPU architecture. Same fingerprint and a venv that
+# still validates means an upgrade can keep it instead of downloading and reinstalling every wheel.
+STAMP_FILE="$VENV_DIR/.telesaved-runtime.sha256"
+RUNTIME_FINGERPRINT="$(
+    { cat "${BASH_SOURCE[0]}" "$REQUIREMENTS"; printf 'python=%s\narch=%s\n' "$PYTHON_VERSION" "$(uname -m)"; } \
+        | sha256sum | cut -d' ' -f1
+)"
+
+if [[ "${TELESAVED_FORCE_RUNTIME_REINSTALL:-0}" != "1" && -x "$PYTHON" && -f "$STAMP_FILE" \
+      && "$(cat "$STAMP_FILE")" == "$RUNTIME_FINGERPRINT" ]]; then
+    info "Python dependencies are unchanged since the last install; checking the existing venv"
+    if validate_runtime; then
+        trap - EXIT
+        printf '\n[OK] Reused the existing TeleSaved runtime at %s (no packages downloaded).\n' "$VENV_DIR"
+        exit 0
+    fi
+    printf '[WARN] The existing venv failed validation; rebuilding it.\n' >&2
 fi
 
-info "Validating application syntax and Whisper CLI"
-"$PYTHON" -m py_compile "$APP_DIR/app.py" "$APP_DIR"/telesaved/*.py
-"$VENV_DIR/bin/whisper" --help >/dev/null
+info "Preparing TeleSaved Python $PYTHON_VERSION virtual environment"
+rm -rf "$BACKUP_VENV"
+if [[ -d "$VENV_DIR" ]]; then
+    mv "$VENV_DIR" "$BACKUP_VENV"
+fi
 
+"$PYTHON_BIN" -m venv "$VENV_DIR"
+
+info "Installing compatible Python packaging tools"
+# PyTorch 2.13 requires setuptools >=77.0.3. OpenAI CLIP's legacy setup.py
+# still requires pkg_resources, so setuptools must remain below 81.
+"${PIP[@]}" install --upgrade \
+    "pip==26.1.2" \
+    "setuptools==80.9.0" \
+    "wheel==0.47.0" \
+    "packaging==26.2"
+
+info "Installing CPU-only PyTorch and torchvision"
+"${PIP[@]}" install --upgrade \
+    --index-url "$TORCH_INDEX_URL" \
+    "torch==2.13.0+cpu" \
+    "torchvision==0.28.0+cpu"
+
+info "Installing OpenAI CLIP"
+"${PIP[@]}" install --no-build-isolation \
+    "git+https://github.com/openai/CLIP.git@d50d76daa670286dd6cacf3bcd80b5e4823fc8e1"
+
+info "Installing TeleSaved runtime dependencies"
+"${PIP[@]}" install --upgrade -r "$REQUIREMENTS"
+
+validate_runtime || fail "The new TeleSaved runtime failed validation."
+
+printf '%s\n' "$RUNTIME_FINGERPRINT" > "$STAMP_FILE"
 rm -rf "$BACKUP_VENV"
 trap - EXIT
 printf '\n[OK] TeleSaved runtime environment is ready at %s\n' "$VENV_DIR"
@@ -529,7 +556,8 @@ restart_service() {
 }
 trap restart_service EXIT
 
-/usr/lib/telesaved/install-runtime.sh
+# A repair always rebuilds: the venv may pass the fingerprint check and still be broken.
+TELESAVED_FORCE_RUNTIME_REINSTALL=1 /usr/lib/telesaved/install-runtime.sh
 printf '\nTeleSaved dependencies were rebuilt successfully.\n'
 REPAIR_HELPER
 
