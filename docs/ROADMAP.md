@@ -25,10 +25,11 @@ Completed bundle roadmap:
 | 4.5.11 | Admin audit log |
 | 4.5.12 | Tier 2 Modular Refactor: pipeline.py extracted |
 | 4.5.15 | Tier 2 Modular Refactor: COMPLETE (auth.py, jobs.py, sources.py extracted) |
+| 4.5.16 | OIDC single sign-on, Sources page controls, admin screen and packaging fixes |
 
 Recommended next priorities:
 
-1. ~~SSO/OIDC integration.~~ **Done** (unreleased, PR #8): OpenID Connect login with Authorization Code + PKCE, documented for Keycloak federating FreeIPA. See [OIDC.md](OIDC.md).
+1. ~~SSO/OIDC integration.~~ **Done** (4.5.16, PR #8): OpenID Connect login with Authorization Code + PKCE, documented for Keycloak federating FreeIPA. See [OIDC.md](OIDC.md).
 2. CDN vendoring — bundle React/Babel/ReactDOM into `.deb` static assets (removes CDN dependency).
 3. Media Health and Repair Center.
 4. Performance optimization and scaling guidance (resource requirements per library size).

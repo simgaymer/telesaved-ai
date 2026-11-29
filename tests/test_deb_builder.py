@@ -95,6 +95,29 @@ def test_version_comes_from_app_py():
     assert "read_app_version" in text
 
 
+def _app_version():
+    tree = ast.parse(open(os.path.join(REPO, "app.py"), encoding="utf-8").read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "APP_VERSION" for t in node.targets):
+            return node.value.value
+    raise AssertionError("APP_VERSION not found in app.py")
+
+
+def test_version_strings_match_app_version():
+    version = _app_version()
+    stale = []
+    with open(os.path.join(REPO, "frontend", "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    shown = re.findall(r'brand-ver">v(\d+\.\d+\.\d+)', html) + re.findall(r"What's new in v(\d+\.\d+\.\d+)", html)
+    assert shown, "sidebar version badge not found in frontend/index.html"
+    stale += [f"frontend/index.html: v{v}" for v in shown if v != version]
+    with open(os.path.join(REPO, "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    stale += [f"README.md: {v}" for v in re.findall(r"source version: \*\*(\d+\.\d+\.\d+)", readme) if v != version]
+    stale += [f"README.md: {v}" for v in re.findall(r"telesaved-ai_(\d+\.\d+\.\d+)_all\.deb", readme) if v != version]
+    assert not stale, f"APP_VERSION is {version} but these still say otherwise: {stale}"
+
+
 def test_every_import_is_known():
     unknown = {m: where for m, where in _third_party_imports().items() if m not in IMPORT_TO_DIST}
     assert not unknown, (
