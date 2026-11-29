@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 4.5.18 — Faster package upgrades (unchanged Python venv is reused)
 
+- `APP_VERSION` → `4.5.18`; README, ROADMAP and sidebar badge updated.
 - **Package upgrades reuse an unchanged Python venv** — `install-runtime.sh` deleted and rebuilt `/opt/telesaved/venv` on every install, re-downloading torch, CLIP and every other wheel even when nothing had changed. It now stamps the venv with a fingerprint of the installer (which holds the pip, torch and CLIP pins), the runtime requirements, the Python minor version and the CPU architecture. On upgrade, if the fingerprint matches and the existing venv passes the same checks as a fresh build (`pip check`, imports, app syntax, Whisper CLI), the venv is kept and nothing is downloaded. Any change to those inputs, or a failed check, rebuilds it as before. `telesaved-repair-dependencies` always rebuilds, as does setting `TELESAVED_FORCE_RUNTIME_REINSTALL=1`. The first upgrade from 4.5.17 or earlier still rebuilds, because those venvs have no stamp yet.
 
 ## 4.5.17 — Video page tabs fixed (tag confidences, transcripts, scenes), release packages
