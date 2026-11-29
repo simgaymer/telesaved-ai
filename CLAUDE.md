@@ -1,0 +1,28 @@
+# TeleSaved AI: working notes for Claude
+
+## Keep the Debian package builder current
+
+`build-telesaved-deb.sh` is how TeleSaved is installed in production. Every patch or feature must
+leave it able to build a working package. In the same change:
+
+- **New third-party import** in `app.py` or `telesaved/`: add the pip package to the runtime
+  requirements in `write_runtime_requirements` (pinned like its neighbours) and to `IMPORT_TO_DIST`
+  in `tests/test_deb_builder.py`. If it also belongs in `requirements.txt`, add it there too.
+- **New file or folder the app loads** from its own directory (next to `app.py`): add it to
+  `PACKAGED_PATHS`. That list is an allowlist on purpose, because the builder usually runs on the
+  live `/opt/telesaved`, which holds config, the Telegram session and caches.
+- **New data file the app writes** next to `app.py`: make sure it is *not* in `PACKAGED_PATHS`, and
+  add its name to the leak check in `validate_package_tree`.
+- **CLIP pin**: change it in `requirements.txt` and the builder together.
+- **Version**: bump `APP_VERSION` in `app.py` only. The builder reads it from there.
+- **New command, service setting or install step**: change the builder's helper scripts, systemd
+  unit and `install-runtime.sh`, not only `systemd/` or `scripts/`.
+
+`tests/test_deb_builder.py` fails when imports, packaged paths, requirements or the CLIP pin drift.
+The CI `deb-build` job builds the real package on every pull request.
+
+## Testing and data
+
+Never use, view or copy data from a live TeleSaved instance, including in tests or screenshots.
+Use synthetic test data only: `tests/conftest.py` runs everything in a temp directory with Telegram
+disabled.
