@@ -1330,13 +1330,6 @@
 
     useEffect(() => { load(); }, [path]);
 
-    // Poll audio status while processing
-    useInterval(() => {
-      if (audioStatus && (audioStatus.status === "processing" || audioStatus.status === "queued")) {
-        api(`/api/item/${encoded}`).then(r => { setAudioStatus(r.audio); setItem(r); }).catch(() => {});
-      }
-    }, audioStatus && (audioStatus.status === "processing" || audioStatus.status === "queued") ? 3000 : null);
-
     async function saveTags() {
       setSaving(true);
       try {
@@ -1355,15 +1348,32 @@
       catch (e) { onToast(e.message, "error"); }
     }
 
+    // The backend runs Whisper inside this request and answers when the transcript is ready.
     async function triggerAudio(force = false) {
       setAnalyzeLoading(true);
       try {
-        await api(`/api/item/${encoded}/audio/analyze`, { method: "POST", body: JSON.stringify({ force, transcribe: true }) });
-        onToast("Audio analysis started");
+        const r = await api(`/api/item/${encoded}/audio/analyze`, { method: "POST", body: JSON.stringify({ force, transcribe: true }) });
+        if (r && r.audio) setAudioStatus(r.audio);
+        const ts = r && r.audio ? r.audio.transcript_status : "";
+        onToast(ts === "complete" ? "Transcript ready" : ts === "no_audio" ? "This video has no audio track" : "Audio analysis finished",
+                ts === "complete" || ts === "no_audio" ? undefined : "error");
         load();
       } catch (e) { onToast(e.message, "error"); }
       setAnalyzeLoading(false);
     }
+
+    const [scenesBusy, setScenesBusy] = useState(false);
+    async function detectScenes() {
+      setScenesBusy(true);
+      try {
+        const r = await api(`/api/item/${encoded}/scenes`, { method: "POST", body: JSON.stringify({ force: true }) });
+        if (r && r.timeline) setItem(it => ({ ...it, scene_timeline: r.timeline }));
+        onToast(`${(r.timeline && r.timeline.scene_count) || 0} scenes detected`);
+      } catch (e) { onToast(e.message, "error"); }
+      setScenesBusy(false);
+    }
+
+    const [showAllScores, setShowAllScores] = useState(false);
 
     async function savePersonal() {
       try {
@@ -1441,8 +1451,59 @@
         </div>
 
         {/* Tab: Tags */}
-        {tab === "tags" && (
+        {tab === "tags" && (() => {
+          // score_map keys are tag names; match case-insensitively so "Movie" finds "movie".
+          const scoreByTag = {};
+          Object.entries(item.score_map || {}).forEach(([k, v]) => { const n = Number(v); if (!isNaN(n)) scoreByTag[k.toLowerCase()] = n; });
+          const pct = n => `${Math.round(Math.max(0, Math.min(1, n)) * 100)}%`;
+          const applied = item.tags || [];
+          const appliedSet = new Set(applied.map(t => String(t).toLowerCase()));
+          const rows = item.score_rows || [];
+          const shownRows = showAllScores ? rows : rows.slice(0, 12);
+          const draftCount = tagInput.split(",").map(t => t.trim()).filter(Boolean).length;
+          return (
           <div style={{marginTop:16}}>
+            <div style={{fontSize:12,color:"var(--muted)",marginBottom:6}}>
+              Applied tags {item.manual_override && <span className="chip chip-orange" style={{marginLeft:6}}>Manual override</span>}
+            </div>
+            <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:16}}>
+              {applied.length === 0 && <span style={{color:"var(--muted)",fontSize:13}}>No tags yet.</span>}
+              {applied.map(t => {
+                const s = scoreByTag[String(t).toLowerCase()];
+                return (
+                  <span key={t} className="chip" title={s != null ? `AI confidence ${pct(s)}` : "Set manually; no AI score"}>
+                    {t}<span style={{marginLeft:6,opacity:0.7}}>{s != null ? pct(s) : "manual"}</span>
+                  </span>
+                );
+              })}
+            </div>
+
+            {rows.length > 0 && (
+              <div style={{marginBottom:16}}>
+                <div style={{fontSize:12,color:"var(--muted)",marginBottom:6}}>AI confidence by tag ({rows.length})</div>
+                <div style={{display:"grid",gridTemplateColumns:"minmax(90px,180px) 1fr 44px",gap:"4px 10px",alignItems:"center",fontSize:12,maxWidth:560}}>
+                  {shownRows.map(r => {
+                    const on = appliedSet.has(String(r.tag).toLowerCase());
+                    return (
+                      <React.Fragment key={r.tag}>
+                        <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",color:on ? "var(--text)" : "var(--muted)",fontWeight:on ? 600 : 400}} title={r.tag}>{r.tag}</span>
+                        <div style={{height:6,background:"var(--panel-2)",borderRadius:3,overflow:"hidden"}}>
+                          <div style={{height:"100%",width:`${r.score_percent}%`,background:on ? "var(--accent)" : "var(--muted)",opacity:on ? 1 : 0.5}} />
+                        </div>
+                        <span style={{textAlign:"right",fontVariantNumeric:"tabular-nums"}}>{Math.round(r.score_percent)}%</span>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+                {rows.length > 12 && (
+                  <button className="btn btn-secondary btn-sm" style={{marginTop:8}} onClick={() => setShowAllScores(v => !v)}>
+                    {showAllScores ? "Show top 12" : `Show all ${rows.length}`}
+                  </button>
+                )}
+                <div style={{fontSize:11,color:"var(--muted)",marginTop:6}}>Bold rows are applied to this video.</div>
+              </div>
+            )}
+
             {item.display_tags && item.display_tags.length > 0 && (
               <div style={{marginBottom:12}}>
                 <div style={{fontSize:12,color:"var(--muted)",marginBottom:6}}>AI Display Tags</div>
@@ -1461,8 +1522,10 @@
                 </div>
               </div>
             )}
-            <div style={{fontSize:12,color:"var(--muted)",marginBottom:6}}>Manual Tags (comma-separated)</div>
-            <textarea className="field" rows={3} value={tagInput} onChange={e => setTagInput(e.target.value)} style={{resize:"vertical"}} />
+            <div style={{fontSize:12,color:"var(--muted)",marginBottom:6}}>Edit tags (comma-separated) · {draftCount} tag{draftCount !== 1 ? "s" : ""}</div>
+            {/* Fixed size: wraps inside the box and scrolls, never grows past the page. */}
+            <textarea className="textarea" rows={3} value={tagInput} onChange={e => setTagInput(e.target.value)}
+              style={{height:84,maxWidth:"100%",resize:"none",overflowY:"auto",overflowWrap:"anywhere",lineHeight:1.5}} />
             {clearTagsConfirm && <ConfirmModal message="Clear manual tag override?" onConfirm={clearTags} onCancel={() => setClearTagsConfirm(false)} confirmLabel="Clear" confirmClass="btn-secondary" />}
             <div style={{display:"flex",gap:8,marginTop:8}}>
               <button className="btn btn-primary btn-sm" onClick={saveTags} disabled={saving}>Save Tags</button>
@@ -1473,67 +1536,131 @@
               <SuggestTagInline path={encoded} onToast={onToast} />
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* Tab: Audio */}
-        {tab === "audio" && (
+        {tab === "audio" && (() => {
+          // Backend statuses (telesaved/audio.py): status not_analyzed | complete | failed | missing_file,
+          // transcript_status not_requested | complete | no_audio | failed | unavailable.
+          const audio = audioStatus || {};
+          const status = audio.status || "not_analyzed";
+          const tstatus = audio.transcript_status || "not_requested";
+          const canRun = hasPerm(permissions, "content.manage");
+          const hasTranscript = (audio.transcript_segments || []).length > 0 || !!(audio.transcript_script || audio.transcript_text);
+          const createBtn = label => canRun
+            ? <button className="btn btn-primary btn-sm" onClick={() => triggerAudio(true)} disabled={analyzeLoading}>{label}</button>
+            : <div style={{fontSize:12,color:"var(--muted)"}}>Ask someone with content-manage permission to create one.</div>;
+          return (
           <div style={{marginTop:16}}>
-            {!audioStatus || audioStatus.status === "none" ? (
-              <div>
-                <div style={{color:"var(--muted)",marginBottom:12}}>No audio analysis yet.</div>
-                <button className="btn btn-primary btn-sm" onClick={() => triggerAudio(false)} disabled={analyzeLoading}>
-                  {analyzeLoading ? "Starting…" : "Analyze Audio"}
-                </button>
+            {status === "complete" && audio.has_audio && (
+              <div style={{display:"flex",gap:16,fontSize:12,color:"var(--muted)",marginBottom:12,flexWrap:"wrap"}}>
+                {audio.codec && <span>🎵 {audio.codec}{audio.channels ? ` · ${audio.channels} ch` : ""}{audio.sample_rate ? ` · ${Math.round(audio.sample_rate/1000)} kHz` : ""}</span>}
+                {audio.active_audio_percent != null && <span>🔊 {Math.round(audio.active_audio_percent)}% non-silent</span>}
+                {audio.transcript_engine && <span>🤖 {audio.transcript_engine}</span>}
               </div>
-            ) : audioStatus.status === "queued" || audioStatus.status === "processing" ? (
-              <div style={{color:"var(--warning)"}}>⏳ {audioStatus.status === "queued" ? "Queued" : "Processing"}… (auto-refreshing)</div>
-            ) : audioStatus.status === "done" ? (
-              <TranscriptView
-                audioStatus={audioStatus}
-                item={item}
-                encoded={encoded}
-                analyzeLoading={analyzeLoading}
-                onReanalyze={() => triggerAudio(true)}
-                onToast={onToast}
-              />
-            ) : audioStatus.status === "error" ? (
-              <div>
-                <div style={{color:"var(--danger)",marginBottom:12}}>Analysis failed: {audioStatus.error || "Unknown error"}</div>
-                <button className="btn btn-secondary btn-sm" onClick={() => triggerAudio(true)}>Retry</button>
+            )}
+            {analyzeLoading ? (
+              <div style={{color:"var(--warning)"}}>
+                ⏳ Transcribing with Whisper… Long videos can take several minutes. You can leave this page; the job keeps running on the Jobs page.
               </div>
-            ) : null}
+            ) : status === "missing_file" ? (
+              <div style={{color:"var(--danger)"}}>The video file is missing, so there is no audio to transcribe.</div>
+            ) : status === "failed" ? (
+              <div>
+                <div style={{color:"var(--danger)",marginBottom:12}}>Audio analysis failed: {audio.error || "Unknown error"}</div>
+                {createBtn("Retry")}
+              </div>
+            ) : status === "complete" && tstatus === "no_audio" ? (
+              <div style={{color:"var(--muted)"}}>This video has no audio track.</div>
+            ) : hasTranscript ? (
+              <>
+                {(audio.transcript_quality_warnings || []).length > 0 && (
+                  <div style={{fontSize:12,color:"var(--warning)",marginBottom:10}}>⚠ {audio.transcript_quality_warnings.join(" ")}</div>
+                )}
+                <TranscriptView
+                  audioStatus={audio}
+                  item={item}
+                  encoded={encoded}
+                  analyzeLoading={analyzeLoading}
+                  canRun={canRun}
+                  onReanalyze={() => triggerAudio(true)}
+                  onToast={onToast}
+                />
+              </>
+            ) : tstatus === "failed" || tstatus === "unavailable" ? (
+              <div>
+                <div style={{color:"var(--danger)",marginBottom:12}}>
+                  {tstatus === "unavailable" ? "Whisper isn't available on this server" : "Transcription failed"}{audio.transcript_error ? `: ${audio.transcript_error}` : "."}
+                </div>
+                {createBtn("Try again")}
+              </div>
+            ) : (
+              <div>
+                <div style={{color:"var(--muted)",marginBottom:12}}>
+                  {tstatus === "complete" ? "Whisper ran but heard no speech." : "No transcript yet."}
+                </div>
+                {createBtn(tstatus === "complete" ? "Transcribe again" : "🎙 Create transcript")}
+              </div>
+            )}
           </div>
-        )}
+          );
+        })()}
 
         {/* Tab: Scenes */}
-        {tab === "scenes" && (
+        {tab === "scenes" && (() => {
+          // scene_timeline is {scene_count, scenes: [{index, time, time_human, duration_human, title, thumbnail_url}]};
+          // frame_urls is [{url, label}]. Both were read as plain arrays/strings before, so every image broke.
+          const scenes = (item.scene_timeline && item.scene_timeline.scenes) || [];
+          const frames = (item.frame_urls || []).map(f => typeof f === "string" ? { url: f } : f).filter(f => f && f.url);
+          const canRun = hasPerm(permissions, "content.manage");
+          const hideBroken = e => { e.currentTarget.style.visibility = "hidden"; };
+          return (
           <div style={{marginTop:16}}>
-            {item.scene_timeline && item.scene_timeline.length > 0 ? (
+            <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:10,flexWrap:"wrap"}}>
+              <div style={{fontSize:12,color:"var(--muted)"}}>
+                {scenes.length > 0 ? `${scenes.length} scene${scenes.length !== 1 ? "s" : ""} · click one to play from there` : "No scenes detected yet."}
+              </div>
+              {canRun && (
+                <button className="btn btn-secondary btn-sm" onClick={detectScenes} disabled={scenesBusy || !item.exists}>
+                  {scenesBusy ? "Detecting…" : scenes.length > 0 ? "🔄 Re-detect scenes" : "🎬 Detect scenes"}
+                </button>
+              )}
+            </div>
+            {scenes.length > 0 && (
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:12,marginBottom:20}}>
+                {scenes.map((scene, i) => (
+                  <a key={scene.index || i} href={`${item.file_url}#t=${Math.max(0, Number(scene.time) || 0)}`} target="_blank" rel="noreferrer"
+                     style={{display:"block",borderRadius:"var(--radius)",overflow:"hidden",background:"var(--panel-2)",color:"inherit",textDecoration:"none"}}>
+                    <img src={scene.thumbnail_url || item.thumb_url} alt={scene.title || `Scene ${i+1}`} loading="lazy" onError={hideBroken}
+                         style={{width:"100%",aspectRatio:"16/9",objectFit:"cover",display:"block",background:"#0a0e14"}} />
+                    <div style={{padding:"6px 8px",fontSize:12,display:"flex",justifyContent:"space-between",gap:6}}>
+                      <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{scene.title || `Scene ${i+1}`}</span>
+                      <span style={{color:"var(--muted)",flexShrink:0}}>{scene.time_human || fmt(scene.time)}{scene.duration_human && scene.duration_human !== "—" ? ` · ${scene.duration_human}` : ""}</span>
+                    </div>
+                  </a>
+                ))}
+              </div>
+            )}
+            {frames.length > 0 && (
               <div>
-                <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>{item.scene_timeline.length} scenes detected</div>
+                <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>Frame samples</div>
                 <div className="frames-strip">
-                  {item.scene_timeline.map((scene, i) => (
-                    <div key={i} style={{textAlign:"center",flexShrink:0}}>
-                      <img src={scene.thumb_url || item.thumb_url} alt={`Scene ${i+1}`} style={{width:120,height:72,borderRadius:6,objectFit:"cover",display:"block"}} />
-                      <div style={{fontSize:11,color:"var(--muted)",marginTop:3}}>{fmt(scene.start_time)}</div>
+                  {frames.map((f, i) => (
+                    <div key={f.url} style={{textAlign:"center",flexShrink:0}}>
+                      <img src={f.url} alt={`Frame ${i+1}`} className="frame-thumb" loading="lazy" onError={hideBroken} />
+                      {f.label && <div style={{fontSize:11,color:"var(--muted)",marginTop:3}}>{f.label}</div>}
                     </div>
                   ))}
                 </div>
               </div>
-            ) : item.frame_urls && item.frame_urls.length > 0 ? (
-              <div>
-                <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>Frame samples</div>
-                <div className="frames-strip">
-                  {item.frame_urls.map((url, i) => (
-                    <img key={i} src={url} alt={`Frame ${i+1}`} style={{width:120,height:72,borderRadius:6,objectFit:"cover",flexShrink:0}} />
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div style={{color:"var(--muted)"}}>No scene data available. Reprocess to generate.</div>
+            )}
+            {scenes.length === 0 && frames.length === 0 && !canRun && (
+              <div style={{color:"var(--muted)"}}>Ask someone with content-manage permission to detect scenes.</div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* Tab: Similar */}
         {tab === "similar" && (
@@ -1584,7 +1711,7 @@
               <label className="field-label">Rating (1–5)</label>
               <input className="field" type="number" min={0} max={5} value={personalForm.rating} onChange={e => setPersonalForm(f => ({...f, rating: parseInt(e.target.value)||0}))} style={{width:80}} />
               <label className="field-label" style={{marginTop:8}}>Notes</label>
-              <textarea className="field" rows={3} value={personalForm.notes} onChange={e => setPersonalForm(f => ({...f, notes: e.target.value}))} style={{resize:"vertical"}} />
+              <textarea className="textarea" rows={3} value={personalForm.notes} onChange={e => setPersonalForm(f => ({...f, notes: e.target.value}))} style={{height:84,resize:"none",overflowY:"auto",overflowWrap:"anywhere"}} />
               <div style={{display:"flex",alignItems:"center",gap:8,marginTop:8}}>
                 <input type="checkbox" id="fav" checked={personalForm.favorite} onChange={e => setPersonalForm(f => ({...f, favorite: e.target.checked}))} style={{accentColor:"var(--accent)"}} />
                 <label htmlFor="fav">Favorite</label>
@@ -1599,8 +1726,9 @@
 
 
   /* ─────────── TranscriptView ─────────── */
-  function TranscriptView({ audioStatus, item, encoded, analyzeLoading, onReanalyze, onToast }) {
-    const segments = audioStatus.transcript_segments || audioStatus.segments || [];
+  function TranscriptView({ audioStatus, item, encoded, analyzeLoading, canRun, onReanalyze, onToast }) {
+    // Only transcript_segments: audio.segments are silence-detection ranges, not speech.
+    const segments = audioStatus.transcript_segments || [];
     const hasSegments = segments.length > 0;
     const speakerMode = audioStatus.transcript_speaker_mode || "";
     const [editIdx, setEditIdx] = useState(null);
@@ -1652,7 +1780,7 @@
         <div style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap",alignItems:"center"}}>
           <a className="btn btn-secondary btn-sm" href={`/api/item/${encoded}/transcript.srt`} download>⬇ SRT</a>
           <a className="btn btn-secondary btn-sm" href={`/api/item/${encoded}/transcript.vtt`} download>⬇ VTT</a>
-          <button className="btn btn-secondary btn-sm" onClick={onReanalyze} disabled={analyzeLoading}>🔄 Re-analyze</button>
+          {canRun && <button className="btn btn-secondary btn-sm" onClick={onReanalyze} disabled={analyzeLoading}>🔄 Re-transcribe</button>}
           {hasSegments && (
             <>
               <button className="btn btn-secondary btn-sm" onClick={() => setViewMode(v => v === "segments" ? "plain" : "segments")}>
