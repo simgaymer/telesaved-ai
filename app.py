@@ -7885,6 +7885,9 @@ async def api_item_scenes_get(request):
 @routes.post("/api/item/{path:.*}/scenes")
 async def api_item_scenes_post(request):
     rel_path = request.match_info["path"]
+    denied = require_source_access_response(request, rel_path)
+    if denied:
+        return denied
     if rel_path not in tags:
         return web.json_response({"ok": False, "error": "File not found in index"}, status=404)
     try:
