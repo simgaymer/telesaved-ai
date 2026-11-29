@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 4.5.16 — OIDC single sign-on, Sources page controls, admin screen and packaging fixes
 
+- **Old 4.4.3-2 builder removed** — `build-telesaved-deb-4.4.3-2.sh` is gone; `build-telesaved-deb.sh` is the only package builder.
+- `APP_VERSION` → `4.5.16`; README, ROADMAP and sidebar badge updated. The sidebar's "What's new" link now points at `main` instead of the old recovery branch.
 - **Debian package builder brought up to date and kept there** — `build-telesaved-deb.sh` had drifted from the app:
   - **Version:** it hard-coded 4.5.15 and rewrote `APP_VERSION` inside the packaged `app.py`, so an app version bump would have been undone. It now reads the version from `app.py` (`DEB_REVISION=-2` for a repackage) and ships `app.py` unmodified. The `start_client()` rewrite it also did is now just a check, because `app.py` already has that code.
   - **What gets copied:** it copied the whole source directory minus a fixed list of names. Built from the live `/opt/telesaved` (the default), that pulled in the service's `.cache` (model weights), `faiss_index.bin`, `tag_mappings.json` and any newer data file. It now copies an allowlist (`PACKAGED_PATHS`: `app.py`, `telesaved/`, `frontend/`, docs, scripts), and the leak check covers the whole tree instead of the top two levels.
