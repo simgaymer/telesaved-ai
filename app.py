@@ -6993,9 +6993,10 @@ async def api_sources_get(request):
                 "kind": kind,
             })
     except Exception as e:
-        # Keep the source page usable even if Telegram dialog enumeration fails.
+        # Keep the source page usable even if Telegram dialog enumeration fails, but say why the
+        # conversation picker is short (it used to blank this, leaving an unexplained empty list).
         logger.warning("Unable to enumerate Telegram dialogs for source picker: %s", e)
-        error = ""
+        error = f"Couldn't list your Telegram conversations: {e}"
     return web.json_response({
         "ok": True,
         "sources": configured,

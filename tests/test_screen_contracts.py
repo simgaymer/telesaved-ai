@@ -13,7 +13,10 @@ SCREEN_CONTRACTS = [
     ("/api/watch", ["watch_later"]),                                       # WatchLaterPage
     ("/api/admin/review/studio", ["items"]),                               # AdminReviewStudio
     ("/api/auth/admin", ["users", "groups"]),                              # AdminUsers (no GET /api/auth/users)
-    ("/api/sources", ["sources", "profiles", "dialogs"]),                  # AdminSources
+    ("/api/sources", ["sources", "profiles", "dialogs", "error"]),         # AdminSources
+    ("/api/admin/source-pipelines", ["pipelines", "summary.source_count"]),  # AdminSources per-source stats
+    ("/api/admin/telegram-metadata", ["summary.videos", "summary.with_telegram_metadata",
+                                      "summary.missing_telegram_metadata", "summary.coverage_percent"]),
     ("/api/admin/scoring", ["weights", "thresholds", "bias", "tags", "nudenet_threshold"]),  # AdminScoring
     ("/api/admin/system", ["auto_refresh", "download_directory", "video_sources"]),           # AdminSystem
     ("/api/admin/logs", ["lines"]),                                        # AdminLogs
