@@ -352,7 +352,10 @@ def get_audio_language(rel_path):
 
 # ── label_source helpers ──────────────────────────────────────────────────────
 
-VALID_LABEL_SOURCES = {"ai_inferred", "user_confirmed", "user_corrected", "user_added"}
+# bulk_* are the same decisions made on many videos at once (Review Studio batch actions);
+# learning counts them at a reduced weight (AI Tag Studio spec, learning-model.md).
+VALID_LABEL_SOURCES = {"ai_inferred", "user_confirmed", "user_corrected", "user_added",
+                       "bulk_confirmed", "bulk_corrected", "bulk_added"}
 
 
 def write_tag_label(rel_path, tag, label_source):

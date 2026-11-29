@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **AI Tag Studio, phase 1 backend** (spec: `_bmad-output/specs/spec-ai-tag-studio/`)
+  - **New `telesaved/tag_studio.py`.** Pure functions behind three read-only endpoints, all `system.admin` and filtered by the requester's source grants:
+    - `GET /api/admin/tag-studio/overview`: one row per tag, with:
+      - videos carrying it, split into AI-decided and person-decided (manual override);
+      - a 30-bin histogram and mean of the stored scores (0–1.5);
+      - label counts per source and legacy tags with no label row;
+      - weight, threshold and feedback bias, and whether the tag has CLIP prompts.
+
+      The response also includes the pending suggestion count.
+    - `GET /api/admin/tag-studio/tags/{tag}/videos`: a tag's videos sorted by score, or by distance from the threshold, filterable to tagged or untagged.
+    - `GET /api/admin/tag-studio/migration`: how many AI tag assignments still lack a label row, and on how many videos.
+  - **Review Studio decisions now become training labels.** Accept and the batch actions only saved a manual override; they never wrote `video_tag_labels`.
+    - A single Accept writes the same labels as the item tag save.
+    - Batch actions write the new `bulk_confirmed`, `bulk_added` and `bulk_corrected` sources, which learning will count at a reduced weight.
+    - All three paths now share `record_tag_change_labels`.
+  - **Merging a suggestion into a tag that doesn't exist is refused (400).** It used to approve the suggestion as a new tag, so a typo in the target added a near-duplicate. The target's spelling is matched case-insensitively.
+  - **Suggestion list:** each suggestion now carries `thumb_url` and `video_exists`.
+
 ## 4.5.18 — Faster package upgrades (unchanged Python venv is reused)
 
 - `APP_VERSION` → `4.5.18`; README, ROADMAP and sidebar badge updated.
