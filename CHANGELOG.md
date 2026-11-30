@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased — AI Tag Studio, phase 2 (tune thresholds, weights and prompts)
+
+- **Threshold preview and apply** (CAP-3). Click a tag in AI Tag Studio and drag its threshold over the confidence histogram to see "+N gain, −M lose", with the videos nearest the line. **Apply to library** re-tags every video from its stored score in seconds: no frames are re-read, and videos whose tags a person set never change. Gained tags get `ai_inferred` label rows.
+  - `POST /api/admin/tag-studio/tags/{tag}/threshold/preview` and `POST /api/admin/tag-studio/tags/{tag}/threshold`. Both plan with the same function, so the preview counts are the applied changes. The apply is refused (409) while a rescore runs and is audit-logged.
+- **Weights, honestly** (CAP-4, first part). `POST /api/admin/tag-studio/tags/{tag}/weight` saves the weight and says that existing videos need a full rescore, since stored scores already include the old weight and raw scores aren't stored yet. `GET /api/admin/tag-studio/rescore` estimates the rescore time from your last finished rescore, or a stated 20 s per video default.
+- **Editable prompts** (CAP-15). Edit the phrases CLIP uses for a tag, or give a custom tag prompts so the AI can score it.
+  - Saved in `settings.json` under `tag_prompts`; newly processed videos use them without a restart (`pipeline.set_prompts`). Existing videos keep their tags until a rescore.
+  - **Estimate effect** scores each video's stored mean embedding with the old and new prompts. It's labelled approximate: real tagging averages per frame and adds YOLO adjustments.
+  - Restore defaults per tag; deleting a custom tag drops its prompts. Edits are audit-logged.
+  - `GET/POST/DELETE /api/admin/tag-studio/tags/{tag}/prompts`, `POST …/prompts/estimate`.
+  - The pipeline now takes one prompt snapshot per video, so an edit mid-video can't break tagging, and YOLO bumps skip tags whose prompts were removed.
+- **Scoring folded into the studio** (CAP-13). The separate Scoring screen is gone; old links open the studio's new **Scoring** tab with the full rescore (and its estimate) and the NudeNet threshold. Thresholds and weights are edited only per tag in the studio.
+- **Fix:** restoring a backup replaced the weight and threshold settings, but the AI pipeline kept using the old ones until a restart. It now picks up the restored values (and prompts) immediately.
+- **Fix:** the warning button style used by confirmations was never defined.
+- Docs: Administration, Configuration, Features and the smoke test describe the studio instead of the Scoring screen.
+
 ## 4.5.19 — AI Tag Studio, phase 1 (see the AI; Review Studio records training labels)
 
 - `APP_VERSION` → `4.5.19`; README, ROADMAP and sidebar badge updated.

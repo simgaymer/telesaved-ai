@@ -41,7 +41,7 @@
 
 - Structured `ai_signals` column: `scene_composition`, `performer_presentations`, `production_type`, `pov_type`, `setting`.
 - `audio_language` column stores ISO 639-1 language code from Whisper detection.
-- Configurable NudeNet confidence threshold (default 0.5, range 0.1–0.95) in Admin → Scoring.
+- Configurable NudeNet confidence threshold (default 0.5, range 0.1–0.95) in Admin → Tag Management → Scoring.
 - Controlled act-tag vocabulary managed by Admin/Manager groups.
 - Seed vocabulary: Oral, Anal, Vaginal, Handjob, Fingering, Bondage, BDSM, CNC, Watersports, PnP, Creampie, Squirting, Toys, Strap-on, Threesome, Gangbang, Orgy.
 - User tag contribution flow: inline suggestion in Review Studio, Admin approval queue.
@@ -54,8 +54,7 @@
 - Dashboard: stats, storage bar, by-source breakdown.
 - Sources: Telegram source management with per-source pipeline settings.
 - Review Studio: single-item sequential review with accept/skip and inline tag suggestion.
-- Tag Management: vocabulary management, pending suggestion queue (approve/reject/merge), display tag mappings editor, legacy migration tool.
-- Scoring: AI pipeline weight and threshold configuration.
+- AI Tag Studio (Tag Management): per-tag counts and confidence, threshold preview and apply, weights, editable prompts, full rescore with an estimate, vocabulary management, suggestion queue, display mappings editor, legacy label preparation.
 - Users & Groups: local user management, RBAC, LDAP backend.
 - System: runtime settings editor.
 - Logs: service logs and feedback viewer.

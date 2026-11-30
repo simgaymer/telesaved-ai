@@ -174,6 +174,10 @@
       background: rgba(224,92,92,0.14); color: #f4a0a0;
       border: 1px solid rgba(224,92,92,0.3);
     }
+    .btn-warning {
+      background: rgba(232,168,56,0.16); color: #f2c879;
+      border: 1px solid rgba(232,168,56,0.35);
+    }
     .btn-ghost {
       background: transparent; color: var(--muted);
       border: 1px solid transparent;
@@ -921,7 +925,6 @@
           {adm("sources",    "📡", "Sources")}
           {adm("review",     "🔍", "Review Studio")}
           {adm("tags",       "🏷", "Tag Management")}
-          {adm("scoring",    "🎯", "Scoring")}
           {adm("users",      "👥", "Users & Groups")}
           {canManageSecurity && adm("identity", "🔐", "Identity")}
           {adm("system",     "🔧", "System")}
@@ -3133,7 +3136,266 @@
     );
   }
 
-  function TagStudioDrilldown({ row, histMax, onToast, onClose }) {
+  function fmtEta(seconds) {
+    const s = Math.max(0, Math.round(seconds || 0));
+    if (s < 90) return `${s} s`;
+    const m = Math.round(s / 60);
+    if (m < 90) return `${m} min`;
+    const h = Math.floor(m / 60), rest = m % 60;
+    return rest ? `${h} h ${rest} min` : `${h} h`;
+  }
+
+  function rescoreLine(est) {
+    if (!est) return "";
+    const basis = est.basis === "measured" ? "based on your last rescore" : `a rough guess at ${est.seconds_per_video} s per video`;
+    return `${est.videos} video${est.videos !== 1 ? "s" : ""}, about ${fmtEta(est.estimated_seconds)} (${basis})`;
+  }
+
+  // Threshold, weight and prompts for one tag (phase 2: CAP-3, CAP-4 first part, CAP-15).
+  function TagTuner({ row, histMax, onToast, onChanged }) {
+    const [threshold, setThreshold] = useState(row.threshold ?? 0.3);
+    const [preview, setPreview] = useState(null);
+    const [previewing, setPreviewing] = useState(false);
+    const [applyConfirm, setApplyConfirm] = useState(false);
+    const [applying, setApplying] = useState(false);
+    const [weight, setWeight] = useState(row.weight ?? 1);
+    const [weightNote, setWeightNote] = useState(null);
+    const [prompts, setPrompts] = useState(null);    // {prompts, defaults, customized, custom, max_prompts, max_length}
+    const [draft, setDraft] = useState([]);
+    const [estimate, setEstimate] = useState(null);
+    const [busy, setBusy] = useState("");
+    const tagUrl = `/api/admin/tag-studio/tags/${encodeURIComponent(row.tag)}`;
+
+    useEffect(() => { setThreshold(row.threshold ?? 0.3); setWeight(row.weight ?? 1); }, [row.tag, row.threshold, row.weight]);
+    useEffect(() => { loadPrompts(); setWeightNote(null); setEstimate(null); }, [row.tag]);
+    async function loadPrompts() {
+      try { const r = await api(`${tagUrl}/prompts`); setPrompts(r); setDraft(r.prompts.length ? r.prompts : [""]); }
+      catch (e) { onToast(e.message, "error"); }
+    }
+
+    // Live preview: counted from stored scores by the same code the apply uses.
+    const moved = Number(threshold) !== Number(row.threshold);
+    useEffect(() => {
+      if (!moved || threshold === "") { setPreview(null); return; }
+      setPreviewing(true);
+      const t = setTimeout(async () => {
+        try { setPreview(await api(`${tagUrl}/threshold/preview`, { method: "POST", body: JSON.stringify({ threshold: Number(threshold) }) })); }
+        catch (e) { onToast(e.message, "error"); }
+        setPreviewing(false);
+      }, 300);
+      return () => clearTimeout(t);
+    }, [threshold, row.tag, row.threshold]);
+
+    async function applyThreshold() {
+      setApplyConfirm(false); setApplying(true);
+      try {
+        const r = await api(`${tagUrl}/threshold`, { method: "POST", body: JSON.stringify({ threshold: Number(threshold) }) });
+        onToast(`Threshold ${r.threshold} applied: +${r.gained} gained, −${r.lost} lost${r.person_kept ? `, ${r.person_kept} person-set kept` : ""}`);
+        setPreview(null); onChanged();
+      } catch (e) { onToast(e.message, "error"); }
+      setApplying(false);
+    }
+    async function saveWeight() {
+      setBusy("weight");
+      try {
+        const r = await api(`${tagUrl}/weight`, { method: "POST", body: JSON.stringify({ weight: Number(weight) }) });
+        setWeightNote(r); onToast(`Weight ${r.weight} saved`); onChanged();
+      } catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+    const cleanDraft = draft.map(p => p.trim()).filter(Boolean);
+    async function estimatePrompts() {
+      setBusy("estimate"); setEstimate(null);
+      try { setEstimate(await api(`${tagUrl}/prompts/estimate`, { method: "POST", body: JSON.stringify({ prompts: cleanDraft }) })); }
+      catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+    async function savePrompts() {
+      setBusy("prompts");
+      try {
+        const r = await api(`${tagUrl}/prompts`, { method: "POST", body: JSON.stringify({ prompts: cleanDraft }) });
+        setPrompts(r); setDraft(r.prompts); onToast("Prompts saved. Newly processed videos use them now."); onChanged();
+      } catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+    async function restorePrompts() {
+      setBusy("prompts");
+      try {
+        const r = await api(`${tagUrl}/prompts`, { method: "DELETE" });
+        setPrompts(r); setDraft(r.prompts.length ? r.prompts : [""]); setEstimate(null);
+        onToast(r.prompts.length ? "Default prompts restored" : "Prompts removed: the tag is manual only again"); onChanged();
+      } catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+
+    if (row.duration_based) {
+      return <div style={{fontSize:12,color:"var(--muted)",marginBottom:12}}>{row.tag} comes from the video's length (Clip up to 4:59, Movie from 5:00), so it has no threshold, weight or prompts to tune.</div>;
+    }
+    const W = 420;
+    const max = histMax || 1.5;
+    const draftChanged = prompts && JSON.stringify(cleanDraft) !== JSON.stringify(prompts.prompts);
+    const section = { background:"var(--panel)", borderRadius:"var(--radius)", padding:12, flex:"1 1 300px", minWidth:280 };
+    const head = { fontWeight:600, fontSize:13, marginBottom:6 };
+    const hint = { fontSize:12, color:"var(--muted)", lineHeight:1.5 };
+    return (
+      <div style={{display:"flex",gap:12,flexWrap:"wrap",marginBottom:14}}>
+        {applyConfirm && preview && (
+          <ConfirmModal message={`Set ${row.label}'s threshold to ${Number(threshold).toFixed(2)}? ${preview.gain} video${preview.gain !== 1 ? "s" : ""} gain the tag and ${preview.lose} lose it.${preview.person_kept ? ` ${preview.person_kept} video${preview.person_kept !== 1 ? "s" : ""} whose tags a person set stay as they are.` : ""}`}
+                        onConfirm={applyThreshold} onCancel={() => setApplyConfirm(false)} confirmLabel="Apply" confirmClass="btn-primary" />
+        )}
+        <div style={{...section, flex:"2 1 440px"}}>
+          <div style={head}>Threshold</div>
+          {row.scores.count > 0 ? (
+            <div style={{width:W,maxWidth:"100%"}}>
+              <ScoreHistogram hist={row.scores.histogram} max={max} threshold={Number(threshold)} width={W} height={70} />
+              <input type="range" min={0} max={max} step={0.01} value={threshold} onChange={e => setThreshold(Number(e.target.value))}
+                     aria-label={`${row.label} threshold`} style={{width:"100%",margin:"4px 0 0"}} />
+            </div>
+          ) : <div style={hint}>No stored scores yet. Videos get scores when they're processed.</div>}
+          <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginTop:6}}>
+            <input className="field" type="number" min={0} max={1.5} step={0.01} value={threshold} onChange={e => setThreshold(e.target.value === "" ? "" : Number(e.target.value))} style={{width:90}} />
+            <span style={hint}>now {row.threshold ?? "—"} · default {row.default_threshold ?? "—"}</span>
+            <div style={{flex:1}} />
+            {moved && <button className="btn btn-secondary btn-sm" onClick={() => setThreshold(row.threshold)}>Undo</button>}
+            <button className="btn btn-primary btn-sm" disabled={!moved || !preview || previewing || applying} onClick={() => setApplyConfirm(true)}>
+              {applying ? "Applying…" : "Apply to library"}
+            </button>
+          </div>
+          {moved && (
+            <div style={{fontSize:13,marginTop:8,fontVariantNumeric:"tabular-nums"}}>
+              {previewing || !preview ? <span style={{color:"var(--muted)"}}>Counting…</span> : (
+                <>
+                  <span style={{color:"var(--accent)",fontWeight:600}}>+{preview.gain} gain</span>{" · "}
+                  <span style={{color:"var(--danger)",fontWeight:600}}>−{preview.lose} lose</span>
+                  {preview.person_kept > 0 && <span style={{color:"var(--muted)"}}> · {preview.person_kept} person-set kept</span>}
+                  {preview.unscored > 0 && <span style={{color:"var(--muted)"}}> · {preview.unscored} without a score unchanged</span>}
+                  {(preview.gain_sample.length > 0 || preview.lose_sample.length > 0) && (
+                    <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:8}}>
+                      {[...preview.gain_sample.slice(0, 6).map(v => ({...v, dir:"+"})), ...preview.lose_sample.slice(0, 6).map(v => ({...v, dir:"−"}))].map(v => (
+                        <a key={v.dir + v.path} href={"#/item/" + encodeURIComponent(v.path)} title={`${v.dir === "+" ? "Gains" : "Loses"} the tag · ${v.filename} · ${v.score != null ? Number(v.score).toFixed(3) : ""}`}
+                           style={{position:"relative",display:"block",width:72,borderRadius:4,overflow:"hidden",outline:`2px solid ${v.dir === "+" ? "var(--accent)" : "var(--danger)"}`}}>
+                          <img src={v.thumb_url} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }} style={{width:"100%",aspectRatio:"16/9",objectFit:"cover",display:"block",background:"#0a0e14"}} />
+                          <span style={{position:"absolute",top:1,left:3,fontSize:11,fontWeight:700,textShadow:"0 0 3px #000"}}>{v.dir}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          <div style={{...hint,marginTop:8}}>Applying re-tags every video from its stored score in seconds. No frames are re-read, and videos whose tags a person set never change.</div>
+        </div>
+
+        <div style={section}>
+          <div style={head}>Weight</div>
+          <div style={{display:"flex",gap:8,alignItems:"center"}}>
+            <input className="field" type="number" min={0.1} max={3} step={0.01} value={weight} onChange={e => setWeight(e.target.value)} style={{width:90}} />
+            <span style={hint}>default {row.default_weight ?? "—"}</span>
+            <div style={{flex:1}} />
+            <button className="btn btn-primary btn-sm" disabled={busy === "weight" || Number(weight) === Number(row.weight)} onClick={saveWeight}>Save weight</button>
+          </div>
+          <div style={{...hint,marginTop:8}}>
+            {weightNote
+              ? <>Saved. Newly processed videos use it now. The {weightNote.needs_rescore} videos already in the library keep their scores until a full rescore ({rescoreLine(weightNote.rescore)}). Start it from the <b>Scoring</b> tab.</>
+              : <>Multiplies the AI's raw score before the threshold. Stored scores already include the old weight, so existing videos change only with a full rescore.</>}
+          </div>
+        </div>
+
+        <div style={{...section, flex:"1 1 100%"}}>
+          <div style={{display:"flex",alignItems:"baseline",gap:8,marginBottom:6}}>
+            <div style={head}>Prompts</div>
+            {prompts?.customized && <span className="chip chip-orange">edited</span>}
+            <span style={hint}>Phrases CLIP compares each frame against. Edits apply to newly processed videos at once; existing videos change only with a rescore.</span>
+          </div>
+          {!prompts ? <div style={hint}>Loading…</div> : (
+            <>
+              {draft.map((p, i) => (
+                <div key={i} style={{display:"flex",gap:6,marginBottom:6}}>
+                  <input className="field" value={p} maxLength={prompts.max_length} placeholder="e.g. a person wearing a red hat"
+                         onChange={e => setDraft(d => d.map((x, j) => j === i ? e.target.value : x))} style={{flex:1,maxWidth:460}} />
+                  <button className="btn btn-secondary btn-sm" title="Remove" disabled={draft.length === 1} onClick={() => setDraft(d => d.filter((_, j) => j !== i))}>✕</button>
+                </div>
+              ))}
+              <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginTop:4}}>
+                <button className="btn btn-secondary btn-sm" disabled={draft.length >= prompts.max_prompts} onClick={() => setDraft(d => [...d, ""])}>+ Phrase</button>
+                <button className="btn btn-secondary btn-sm" disabled={!cleanDraft.length || busy === "estimate"} onClick={estimatePrompts}>{busy === "estimate" ? "Estimating…" : "Estimate effect"}</button>
+                <button className="btn btn-primary btn-sm" disabled={!cleanDraft.length || !draftChanged || busy === "prompts"} onClick={savePrompts}>Save prompts</button>
+                {(prompts.customized) && <button className="btn btn-secondary btn-sm" disabled={busy === "prompts"} onClick={restorePrompts}>{prompts.defaults.length ? "Restore defaults" : "Remove prompts"}</button>}
+              </div>
+              {estimate && (
+                <div style={{fontSize:13,marginTop:8,fontVariantNumeric:"tabular-nums"}}>
+                  <span className="chip chip-muted">approximate</span>{" "}
+                  Of {estimate.videos_estimated} videos: {estimate.with_old} → {estimate.with_new} would carry the tag
+                  (<span style={{color:"var(--accent)"}}>+{estimate.gain}</span> / <span style={{color:"var(--danger)"}}>−{estimate.lose}</span>
+                  {estimate.person_kept > 0 && <>, {estimate.person_kept} person-set kept</>}) at threshold {estimate.threshold}.
+                  <div style={{...hint,marginTop:4}}>
+                    Scored once per video from its stored average frame, without the per-frame average or YOLO adjustments the real tagging uses. A rescore gives the exact effect.
+                    {estimate.without_embedding > 0 && ` ${estimate.without_embedding} videos have no stored embedding and aren't counted.`}
+                  </div>
+                </div>
+              )}
+              {prompts.custom && (row.threshold ?? 0) >= 0.9 && (
+                <div style={{...hint,marginTop:8,color:"var(--warning)"}}>
+                  This custom tag's threshold is {row.threshold}, so the AI will score it but almost never assign it. Lower the threshold above (around 0.25–0.35 is typical) so newly processed videos can get it.
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Library-wide scoring settings and the full rescore (replaces the old Scoring screen, CAP-13).
+  function StudioScoringTab({ overview, onToast, onChanged }) {
+    const [nudenet, setNudenet] = useState(overview?.nudenet_threshold ?? 0.5);
+    const [est, setEst] = useState(null);
+    const [confirm, setConfirm] = useState(false);
+    async function loadEstimate() {
+      try { setEst(await api("/api/admin/tag-studio/rescore")); } catch (e) { onToast(e.message, "error"); }
+    }
+    useEffect(() => { loadEstimate(); }, []);
+    useEffect(() => { setNudenet(overview?.nudenet_threshold ?? 0.5); }, [overview?.nudenet_threshold]);
+    async function saveNudenet() {
+      try { await api("/api/admin/scoring", { method: "POST", body: JSON.stringify({ nudenet_threshold: Number(nudenet) }) }); onToast("NudeNet threshold saved"); onChanged(); }
+      catch (e) { onToast(e.message, "error"); }
+    }
+    async function startRescore() {
+      setConfirm(false);
+      try { await api("/api/admin/reprocess-all", { method: "POST" }); onToast("Full rescore started. Follow it on the Jobs page."); loadEstimate(); onChanged(); }
+      catch (e) { onToast(e.message, "error"); }
+    }
+    const hint = { fontSize:12, color:"var(--muted)", lineHeight:1.6 };
+    return (
+      <div style={{maxWidth:680,display:"grid",gap:16}}>
+        {confirm && est && <ConfirmModal message={`Rescore all ${est.videos} videos? It re-reads frames for every video and takes about ${fmtEta(est.estimated_seconds)}. Videos whose tags a person set keep them.`}
+                                         onConfirm={startRescore} onCancel={() => setConfirm(false)} confirmLabel="Start rescore" confirmClass="btn-warning" />}
+        <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:14}}>
+          <div style={{fontWeight:600,marginBottom:6}}>Full rescore</div>
+          <div style={hint}>
+            Re-reads frames and rescores every video with the current prompts and weights. Needed after a weight or prompt change; a threshold change doesn't need it.
+            {est && <><br />{rescoreLine(est)}.</>}
+          </div>
+          <div style={{display:"flex",gap:8,marginTop:10,alignItems:"center"}}>
+            <button className="btn btn-warning btn-sm" disabled={!est || est.running} onClick={() => setConfirm(true)}>{est?.running ? "Rescore running…" : "Start full rescore"}</button>
+            <a href="#/jobs" style={{fontSize:12}}>Open Jobs</a>
+          </div>
+        </div>
+        <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:14}}>
+          <div style={{fontWeight:600,marginBottom:6}}>NudeNet threshold</div>
+          <div style={hint}>Minimum confidence for a NudeNet detection to count in a video's AI signals (0.1–0.95). Applies to newly processed videos.</div>
+          <div style={{display:"flex",gap:8,marginTop:10,alignItems:"center"}}>
+            <input className="field" type="number" step="0.01" min={0.1} max={0.95} value={nudenet} onChange={e => setNudenet(e.target.value)} style={{width:100}} />
+            <button className="btn btn-primary btn-sm" disabled={Number(nudenet) === Number(overview?.nudenet_threshold)} onClick={saveNudenet}>Save</button>
+          </div>
+        </div>
+        <div style={hint}>Per-tag thresholds, weights and prompts are on the <b>Tags</b> tab: click a tag to tune it.</div>
+      </div>
+    );
+  }
+
+  function TagStudioDrilldown({ row, histMax, onToast, onClose, onChanged }) {
     const [sort, setSort] = useState("score");
     const [show, setShow] = useState("all");
     const [data, setData] = useState(null);
@@ -3149,6 +3411,7 @@
     useEffect(() => { setItems([]); load(0); }, [row.tag, sort, show]);
     return (
       <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:14,margin:"6px 0 14px"}}>
+        <TagTuner row={row} histMax={histMax} onToast={onToast} onChanged={() => { onChanged && onChanged(); load(0); }} />
         <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:10}}>
           <div style={{fontWeight:700}}>{row.label}</div>
           <div style={{fontSize:12,color:"var(--muted)"}}>{data ? `${data.total} video${data.total !== 1 ? "s" : ""}` : "Loading…"} · threshold {row.threshold ?? "—"}</div>
@@ -3269,9 +3532,9 @@
     );
   }
 
-  function AdminTagManagement({ onToast }) {
+  function AdminTagManagement({ onToast, initialTab = "tags" }) {
     const [overview, setOverview] = useState(null);
-    const [tab, setTab] = useState("tags");
+    const [tab, setTab] = useState(initialTab);
     const [filter, setFilter] = useState("");
     const [openTag, setOpenTag] = useState(null);
     const [editTag, setEditTag] = useState(null);
@@ -3352,6 +3615,7 @@
         <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
           {tabBtn("tags", "Tags")}
           {tabBtn("suggestions", <>Suggestions {pending > 0 && <span className="chip chip-orange" style={{marginLeft:4}}>{pending}</span>}</>)}
+          {tabBtn("scoring", <>Scoring {overview?.rescore_running && <span className="chip chip-orange" style={{marginLeft:4}}>rescoring</span>}</>)}
           {tabBtn("mappings", "Display mappings")}
           {migration && migration.unlabeled_tags > 0 && tabBtn("prepare", <>Prepare for learning <span className="chip chip-orange" style={{marginLeft:4}}>{migration.unlabeled_tags}</span></>)}
         </div>
@@ -3426,7 +3690,7 @@
                           <tr><td colSpan={8}><TagMetaEditor row={r} onToast={onToast} onCancel={() => setEditTag(null)} onSaved={() => { setEditTag(null); loadOverview(); }} /></td></tr>
                         )}
                         {openTag === r.tag && (
-                          <tr><td colSpan={8}><TagStudioDrilldown row={r} histMax={histMax} onToast={onToast} onClose={() => setOpenTag(null)} /></td></tr>
+                          <tr><td colSpan={8}><TagStudioDrilldown row={r} histMax={histMax} onToast={onToast} onClose={() => setOpenTag(null)} onChanged={loadOverview} /></td></tr>
                         )}
                       </React.Fragment>
                     );
@@ -3436,7 +3700,7 @@
               {rows.length === 0 && <div style={{color:"var(--muted)",padding:12}}>No tags match "{filter}".</div>}
             </div>
             <div style={{fontSize:11,color:"var(--muted)",marginTop:10}}>
-              Click a tag to see its videos. Threshold and weight editing, live previews and learning come in the next phases. For now, Scoring still edits them.
+              Click a tag to tune its threshold, weight and prompts and to see its videos. Learning from people's labels comes in the next phase.
             </div>
           </div>
           )
@@ -3468,6 +3732,8 @@
           ))
         )}
 
+        {tab === "scoring" && <StudioScoringTab overview={overview} onToast={onToast} onChanged={loadOverview} />}
+
         {tab === "mappings" && <MappingsEditor onToast={onToast} />}
 
         {tab === "prepare" && migration && (
@@ -3483,71 +3749,6 @@
             </button>
           </div>
         )}
-      </div>
-    );
-  }
-
-  /* ─────────── AdminScoring ─────────── */
-  function AdminScoring({ onToast }) {
-    const [scoring, setScoring] = useState(null);
-    const [saving, setSaving] = useState(false);
-    const [resetConfirm, setResetConfirm] = useState(false);
-    async function load() {
-      try { const r = await api("/api/admin/scoring"); setScoring(r); }
-      catch (e) { onToast(e.message, "error"); }
-    }
-    useEffect(() => { load(); }, []);
-    async function save() {
-      setSaving(true);
-      try {
-        const body = { weights: scoring.weights, thresholds: scoring.thresholds, nudenet_threshold: scoring.nudenet_threshold };
-        await api("/api/admin/scoring", { method: "POST", body: JSON.stringify(body) });
-        onToast("Scoring saved");
-      }
-      catch (e) { onToast(e.message, "error"); }
-      setSaving(false);
-    }
-    async function reset() {
-      setResetConfirm(false);
-      try { await api("/api/admin/scoring/reset", { method: "POST" }); onToast("Reset to defaults"); load(); }
-      catch (e) { onToast(e.message, "error"); }
-    }
-    if (!scoring) return <div style={{padding:24,color:"var(--muted)"}}>Loading…</div>;
-    // Payload: {weights:{tag:n}, thresholds:{tag:n}, bias:{tag:n}, tags:[...], nudenet_threshold:n}
-    const setTagVal = (group, tag, v) => setScoring(s => ({ ...s, [group]: { ...s[group], [tag]: v } }));
-    const tagList = scoring.tags || Object.keys(scoring.weights || {});
-    const num = e => { const n = parseFloat(e.target.value); return Number.isFinite(n) ? n : 0; };
-    return (
-      <div style={{padding:24}}>
-        {resetConfirm && <ConfirmModal message="Reset scoring to defaults?" onConfirm={reset} onCancel={() => setResetConfirm(false)} confirmLabel="Reset" confirmClass="btn-warning" />}
-        <div style={{fontWeight:700,fontSize:18,marginBottom:16}}>🎯 Scoring</div>
-        <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:16,marginBottom:16}}>
-          <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:14}}>
-            <label style={{width:220,fontSize:13,color:"var(--muted)"}}>NudeNet threshold (0.1–0.95)</label>
-            <input className="field" type="number" step="0.01" min={0.1} max={0.95} value={scoring.nudenet_threshold ?? ""} onChange={e => setScoring(s => ({...s, nudenet_threshold: num(e)}))} style={{width:100}} />
-          </div>
-          <table style={{width:"100%",fontSize:13,borderCollapse:"collapse"}}>
-            <thead>
-              <tr style={{color:"var(--muted)",textAlign:"left",borderBottom:"1px solid var(--border)"}}>
-                <th style={{padding:"4px 0"}}>Tag</th><th>Weight (0.1–3.0)</th><th>Threshold (0–1.5)</th><th>Feedback bias</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tagList.map(tag => (
-                <tr key={tag} style={{borderBottom:"1px solid var(--border)"}}>
-                  <td style={{padding:"5px 0"}}>{tag}</td>
-                  <td><input className="field" type="number" step="0.01" min={0.1} max={3} value={(scoring.weights || {})[tag] ?? ""} onChange={e => setTagVal("weights", tag, num(e))} style={{width:90}} /></td>
-                  <td><input className="field" type="number" step="0.01" min={0} max={1.5} value={(scoring.thresholds || {})[tag] ?? ""} onChange={e => setTagVal("thresholds", tag, num(e))} style={{width:90}} /></td>
-                  <td style={{color:"var(--muted)"}}>{(scoring.bias || {})[tag] ?? "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div style={{display:"flex",gap:8}}>
-          <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>Save</button>
-          <button className="btn btn-secondary btn-sm" onClick={() => setResetConfirm(true)}>Reset Defaults</button>
-        </div>
       </div>
     );
   }
@@ -3941,7 +4142,8 @@
       case "sources":    return <AdminSources onToast={onToast} permissions={permissions} />;
       case "review":     return <AdminReviewStudio onToast={onToast} permissions={permissions} />;
       case "tags":       return <AdminTagManagement onToast={onToast} />;
-      case "scoring":    return <AdminScoring onToast={onToast} />;
+      // The old Scoring screen now lives in AI Tag Studio (CAP-13); old links land on its Scoring tab.
+      case "scoring":    return <AdminTagManagement key="scoring" onToast={onToast} initialTab="scoring" />;
       case "users":      return <AdminUsers onToast={onToast} />;
       case "identity":   return <AdminIdentity onToast={onToast} />;
       case "system":     return <AdminSystem onToast={onToast} />;

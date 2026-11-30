@@ -143,7 +143,7 @@ Use this checklist for every release before merging to `main`. Execute on a clea
 | 9.8 | Admin → Sources → add/view | Source list works | |
 | 9.9 | Admin → Review Studio → accept/skip | Sequential item flow works | |
 | 9.10 | Admin → Tag Management → approve suggestion | Suggestion moves to vocabulary | |
-| 9.11 | Admin → Scoring → change threshold → save | Toast confirms save | |
+| 9.11 | Admin → Tag Management → click a tag → drag threshold → Apply | Gain/lose preview, then a toast with the same counts | |
 | 9.12 | Admin → Users → create user → log in as them | New user can authenticate | |
 | 9.13 | Admin → Logs → view | Log text renders | |
 

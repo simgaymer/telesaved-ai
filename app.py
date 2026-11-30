@@ -35,6 +35,7 @@ import telesaved.auth as _auth
 import telesaved.oidc as _oidc
 import telesaved.jobs as _jobs
 import telesaved.pipeline as _pipeline
+import telesaved.tag_studio as _tag_studio
 import telesaved.sources as _sources
 # ================= CONFIG =================
 APP_DIR = os.path.dirname(__file__)
@@ -549,6 +550,9 @@ PROMPTS = {
     "Clip": ["a short clip", "a casual video clip"],
     "Movie": ["a movie scene", "a cinematic scene"],
 }
+# The shipped prompts. PROMPTS becomes these plus the admin's edits (settings "tag_prompts")
+# once settings load; see refresh_prompts().
+DEFAULT_PROMPTS = {tag: list(phrases) for tag, phrases in PROMPTS.items()}
 DEFAULT_TAG_WEIGHTS = {
     "Male": 1.05,
     "Female": 1.05,
@@ -606,6 +610,7 @@ DEFAULT_SETTINGS = {
 settings_data = load_json(SETTINGS_FILE, DEFAULT_SETTINGS)
 settings_data.setdefault("tag_weights", {})
 settings_data.setdefault("tag_thresholds", {})
+settings_data.setdefault("tag_prompts", {})
 settings_data.setdefault("auto_refresh", "10")
 settings_data.setdefault("download_directory", BASE_PATH)
 settings_data.setdefault("video_sources", ["me"])
@@ -1512,6 +1517,13 @@ def sanitize_tags(selected):
     wanted = {tag_key(tag) for tag in selected if normalize_tag_name(tag)}
     return [tag for tag in PREDEFINED_TAGS if tag.lower() in wanted]
 refresh_tag_globals()
+def refresh_prompts():
+    """Rebuild PROMPTS from the defaults plus the admin's edits. Call _pipeline.set_prompts after
+    the pipeline is bound so newly processed videos use them."""
+    global PROMPTS
+    PROMPTS = _tag_studio.effective_prompts(DEFAULT_PROMPTS, settings_data.get("tag_prompts"), PREDEFINED_TAGS)
+    return PROMPTS
+refresh_prompts()
 # ================= PRIVACY / PIN LOCK =================
 PRIVACY_SESSION_TOKENS = {}
 PRIVACY_MIN_PIN_LENGTH = 4
@@ -1945,7 +1957,6 @@ def write_ai_tag_labels(rel_path, tag_list):                        return _stat
 def get_tag_labels(rel_path):                                       return _state.get_tag_labels(rel_path)
 def migrate_legacy_tag_labels(rel_path, label_source="ai_inferred", tag_map=None):
     return _state.migrate_legacy_tag_labels(rel_path, label_source=label_source, tag_map=tag_map)
-import telesaved.tag_studio as _tag_studio
 def record_tag_change_labels(rel_path, original_tags, selected_tags, bulk=False):
     """Write the training labels for a person's tag change. Every place a person changes a video's
     tags (item page, Review Studio single and batch) goes through here so they write the same rows."""
@@ -2531,6 +2542,12 @@ _pipeline._bind({
 # callsites that declare `global faiss_index, faiss_keys` work unchanged.
 faiss_index = _pipeline.faiss_index
 faiss_keys  = _pipeline.faiss_keys
+def sync_pipeline_tag_config():
+    """Point the pipeline at the current weights, thresholds and prompts. Needed after anything
+    that replaces those objects (a backup restore) or changes prompts (AI Tag Studio)."""
+    _pipeline._cfg["TAG_WEIGHTS"] = TAG_WEIGHTS
+    _pipeline._cfg["TAG_THRESHOLDS"] = TAG_THRESHOLDS
+    _pipeline.set_prompts(refresh_prompts())
 # Forwarding aliases — all existing call sites resolve through these names.
 def run_nudenet_analysis(frame_paths, threshold=None):
     return _pipeline.run_nudenet_analysis(frame_paths, threshold=threshold)
@@ -2951,8 +2968,10 @@ def restore_metadata_backup(path):
     settings_data.setdefault("smart_collections", [])
     settings_data.setdefault("automation_rules", [])
     settings_data.setdefault("privacy", {})
+    settings_data.setdefault("tag_prompts", {})
     get_privacy_settings()
     refresh_tag_globals()
+    sync_pipeline_tag_config()
     if isinstance(restored_trash, dict):
         trash_index.clear()
         trash_index.update(restored_trash)
@@ -6588,6 +6607,11 @@ async def api_tags_delete(request):
         return web.json_response({"ok": False, "error": "Custom tag not found"}, status=404)
     settings_data["custom_tags"] = custom
     settings_data.setdefault("tag_metadata", {}).pop(tag, None)
+    prompt_map = settings_data.setdefault("tag_prompts", {})
+    had_prompts = False
+    for key in [k for k in prompt_map if k.lower() == tag.lower()]:
+        prompt_map.pop(key, None)
+        had_prompts = True
     removed_from = 0
     if request.query.get("remove", "1") != "0":
         for rel_path in list(tags.keys()):
@@ -6604,6 +6628,8 @@ async def api_tags_delete(request):
         save_state()
         save_feedback()
     refresh_tag_globals()
+    if had_prompts:
+        sync_pipeline_tag_config()
     save_settings()
     _actor = (auth_current_user(request) or {}).get("username") or "system"
     append_audit_log(_actor, "tag.delete", f"Deleted tag {tag}")
@@ -6768,8 +6794,14 @@ async def api_tag_studio_overview(request):
         metadata=settings_data.get("tag_metadata", {}) or {}, system_tags=set(SYSTEM_TAGS),
         custom_tags=set(get_custom_tags()), prompts=PROMPTS, weights=TAG_WEIGHTS,
         thresholds=TAG_THRESHOLDS, bias=compute_feedback_bias(),
+        customized_prompts=set(settings_data.get("tag_prompts") or {}),
     )
+    for row in payload["tags"]:
+        row["default_threshold"] = DEFAULT_TAG_THRESHOLDS.get(row["tag"], 0.99)
+        row["default_weight"] = DEFAULT_TAG_WEIGHTS.get(row["tag"], 1.0)
     payload["pending_suggestions"] = len(_state.list_suggestions("pending"))
+    payload["nudenet_threshold"] = settings_data.get("nudenet_threshold", DEFAULT_NUDENET_THRESHOLD)
+    payload["rescore_running"] = bool(bulk_job.get("running"))
     payload["ok"] = True
     return web.json_response(payload)
 @routes.get("/api/admin/tag-studio/tags/{tag}/videos")
@@ -6796,6 +6828,184 @@ async def api_tag_studio_tag_videos(request):
 async def api_tag_studio_migration_preview(request):
     preview = _tag_studio.migration_preview(list(tags.keys()), ai_tags=tags, labels=all_tag_labels())
     return web.json_response({"ok": True, **preview})
+
+# ── AI Tag Studio, phase 2: thresholds, weights, prompts, rescore estimate ──
+# Threshold and weight changes apply library-wide, so they plan over every indexed video. These
+# routes need system.admin, which already sees every source.
+def _studio_error(message, status=400):
+    return web.json_response({"ok": False, "error": message}, status=status)
+def _studio_tunable_tag(request):
+    """(tag, None) for a vocabulary tag whose score the AI decides, else (None, error response)."""
+    raw = unquote(request.match_info["tag"])
+    tag = next((t for t in PREDEFINED_TAGS if t.lower() == raw.lower()), None)
+    if not tag:
+        return None, _studio_error("Unknown tag", 404)
+    if tag in _tag_studio.DURATION_TAGS:
+        return None, _studio_error("Clip and Movie are decided by video length, not by score")
+    return tag, None
+async def _studio_json(request):
+    try:
+        data = await request.json()
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+def _studio_number(data, key, low, high):
+    try:
+        value = float(data.get(key))
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} must be a number")
+    if not (low <= value <= high):
+        raise ValueError(f"{key} must be between {low} and {high}")
+    return round(value, 4)
+def _studio_video_refs(paths, tag, limit=12):
+    return [{"path": p, "filename": short_name(p), "thumb_url": f"/thumbs/{thumb_rel_path_for_file(p)}",
+             "score": (scores_store.get(p) or {}).get(tag)} for p in paths[:limit]]
+def _studio_threshold_plan(tag, threshold):
+    return _tag_studio.threshold_changes(tag, threshold, list(tags.keys()), ai_tags=tags,
+                                         overrides=feedback_data.get("manual_overrides", {}), scores=scores_store)
+def _studio_rescore_estimate():
+    with _jobs.job_lock:
+        past = [dict(job) for job in jobs.values()]
+    estimate = _tag_studio.rescore_estimate(len(tags), past)
+    estimate["running"] = bool(bulk_job.get("running"))
+    estimate["job_id"] = bulk_job.get("job_id", "") if bulk_job.get("running") else ""
+    return estimate
+@routes.post("/api/admin/tag-studio/tags/{tag}/threshold/preview")
+async def api_tag_studio_threshold_preview(request):
+    tag, error = _studio_tunable_tag(request)
+    if error:
+        return error
+    try:
+        threshold = _studio_number(await _studio_json(request), "threshold", 0.0, _tag_studio.SCORE_MAX)
+    except ValueError as e:
+        return _studio_error(str(e))
+    plan = await asyncio.to_thread(_studio_threshold_plan, tag, threshold)
+    return web.json_response({
+        "ok": True, "tag": tag, "threshold": threshold, "current_threshold": TAG_THRESHOLDS.get(tag),
+        "gain": len(plan["gain"]), "lose": len(plan["lose"]),
+        "person_kept": plan["person_kept"], "unscored": plan["unscored"],
+        "gain_sample": _studio_video_refs(plan["gain"], tag), "lose_sample": _studio_video_refs(plan["lose"], tag),
+    })
+@routes.post("/api/admin/tag-studio/tags/{tag}/threshold")
+async def api_tag_studio_threshold_apply(request):
+    """Set a tag's threshold and re-tag the library from stored scores (CAP-3). No frames are read,
+    and videos whose tags a person set are never changed."""
+    tag, error = _studio_tunable_tag(request)
+    if error:
+        return error
+    if bulk_job.get("running"):
+        return _studio_error("A rescore is running. Apply the threshold when it finishes.", 409)
+    try:
+        threshold = _studio_number(await _studio_json(request), "threshold", 0.0, _tag_studio.SCORE_MAX)
+    except ValueError as e:
+        return _studio_error(str(e))
+    old = TAG_THRESHOLDS.get(tag)
+
+    def _apply():
+        plan = _studio_threshold_plan(tag, threshold)
+        for path in plan["gain"]:
+            tags[path] = _tag_studio.tags_after_threshold(tags.get(path, []), tag, True)
+            write_ai_tag_labels(path, [tag])
+        for path in plan["lose"]:
+            tags[path] = _tag_studio.tags_after_threshold(tags.get(path, []), tag, False)
+        TAG_THRESHOLDS[tag] = threshold
+        save_settings()
+        if plan["gain"] or plan["lose"]:
+            save_state()
+        return plan
+    plan = await asyncio.to_thread(_apply)
+    _actor = (auth_current_user(request) or {}).get("username") or "system"
+    append_audit_log(_actor, "tag.threshold",
+                     f"{tag} threshold {old} -> {threshold}: +{len(plan['gain'])} -{len(plan['lose'])} videos")
+    return web.json_response({"ok": True, "tag": tag, "threshold": threshold, "previous_threshold": old,
+                              "gained": len(plan["gain"]), "lost": len(plan["lose"]),
+                              "person_kept": plan["person_kept"]})
+@routes.post("/api/admin/tag-studio/tags/{tag}/weight")
+async def api_tag_studio_weight(request):
+    """Set a tag's weight. Stored scores already include the old weight and raw scores aren't
+    stored yet, so existing videos change only through a full rescore; the reply says so."""
+    tag, error = _studio_tunable_tag(request)
+    if error:
+        return error
+    try:
+        weight = _studio_number(await _studio_json(request), "weight", 0.1, 3.0)
+    except ValueError as e:
+        return _studio_error(str(e))
+    old = TAG_WEIGHTS.get(tag)
+    TAG_WEIGHTS[tag] = weight
+    save_settings()
+    _actor = (auth_current_user(request) or {}).get("username") or "system"
+    append_audit_log(_actor, "tag.weight", f"{tag} weight {old} -> {weight}")
+    return web.json_response({"ok": True, "tag": tag, "weight": weight, "previous_weight": old,
+                              "instant": 0, "needs_rescore": len(tags), "rescore": _studio_rescore_estimate()})
+@routes.get("/api/admin/tag-studio/rescore")
+async def api_tag_studio_rescore_estimate(request):
+    return web.json_response({"ok": True, **_studio_rescore_estimate()})
+def _studio_prompts_payload(tag):
+    return {"ok": True, "tag": tag, "prompts": list(PROMPTS.get(tag) or []),
+            "defaults": list(DEFAULT_PROMPTS.get(tag) or []),
+            "customized": tag in (settings_data.get("tag_prompts") or {}),
+            "custom": tag in get_custom_tags(), "threshold": TAG_THRESHOLDS.get(tag),
+            "max_prompts": _tag_studio.MAX_PROMPTS, "max_length": _tag_studio.MAX_PROMPT_LENGTH}
+@routes.get("/api/admin/tag-studio/tags/{tag}/prompts")
+async def api_tag_studio_prompts_get(request):
+    tag, error = _studio_tunable_tag(request)
+    return error or web.json_response(_studio_prompts_payload(tag))
+@routes.post("/api/admin/tag-studio/tags/{tag}/prompts")
+async def api_tag_studio_prompts_save(request):
+    """Save a tag's prompt phrases (CAP-15). Newly processed videos use them at once; existing
+    videos keep their tags until a rescore."""
+    tag, error = _studio_tunable_tag(request)
+    if error:
+        return error
+    try:
+        phrases = _tag_studio.clean_prompts((await _studio_json(request)).get("prompts"))
+    except ValueError as e:
+        return _studio_error(str(e))
+    settings_data.setdefault("tag_prompts", {})[tag] = phrases
+    save_settings()
+    sync_pipeline_tag_config()
+    _actor = (auth_current_user(request) or {}).get("username") or "system"
+    append_audit_log(_actor, "tag.prompts", f"{tag} prompts: {' | '.join(phrases)}")
+    return web.json_response(_studio_prompts_payload(tag))
+@routes.delete("/api/admin/tag-studio/tags/{tag}/prompts")
+async def api_tag_studio_prompts_reset(request):
+    """Restore a tag's shipped prompts. A custom tag has none, so it goes back to manual only."""
+    tag, error = _studio_tunable_tag(request)
+    if error:
+        return error
+    settings_data.setdefault("tag_prompts", {}).pop(tag, None)
+    save_settings()
+    sync_pipeline_tag_config()
+    _actor = (auth_current_user(request) or {}).get("username") or "system"
+    append_audit_log(_actor, "tag.prompts.reset", f"{tag} prompts restored to defaults")
+    return web.json_response(_studio_prompts_payload(tag))
+@routes.post("/api/admin/tag-studio/tags/{tag}/prompts/estimate")
+async def api_tag_studio_prompts_estimate(request):
+    """Approximate effect of new prompts on the library, from stored embeddings. Changes nothing."""
+    tag, error = _studio_tunable_tag(request)
+    if error:
+        return error
+    try:
+        phrases = _tag_studio.clean_prompts((await _studio_json(request)).get("prompts"))
+    except ValueError as e:
+        return _studio_error(str(e))
+    current = list(PROMPTS.get(tag) or [])
+
+    def _estimate():
+        new_text = _pipeline.encode_prompts(phrases)
+        old_text = _pipeline.encode_prompts(current) if current else None
+        return _tag_studio.prompt_estimate(
+            list(tags.keys()), embeddings=embeddings_store, ai_tags=tags,
+            overrides=feedback_data.get("manual_overrides", {}), old_text=old_text, new_text=new_text,
+            weight=TAG_WEIGHTS.get(tag, 1.0), bias=compute_feedback_bias().get(tag, 0.0),
+            threshold=TAG_THRESHOLDS.get(tag, 0.22))
+    try:
+        result = await asyncio.to_thread(_estimate)
+    except Exception as e:
+        logger.warning("Prompt estimate failed for %s: %s", tag, e)
+        return _studio_error("Couldn't run CLIP for the estimate. You can still save and rescore.", 503)
+    return web.json_response({"ok": True, "tag": tag, "threshold": TAG_THRESHOLDS.get(tag), **result})
 @routes.get("/api/tags/mappings")
 async def api_tags_mappings_get(request):
     """Return current tag mappings. Loads fresh from disk each call (hot-reload)."""

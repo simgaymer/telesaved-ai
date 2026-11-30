@@ -31,27 +31,36 @@ Single-item sequential review workflow. Each video is presented one at a time wi
 - **Skip** — defers it without accepting.
 - **+ Suggest Tag** — submits a new tag suggestion to the Admin approval queue (available to users with `tags.manage` permission).
 
-## Tag Management
+## AI Tag Studio (Tag Management)
 
-### Pending Suggestions
+### Tags
+
+One row per tag: videos carrying it (decided by the AI vs. set by a person), a confidence histogram with the threshold marked, threshold, weight, the nudge from recent edits, and training labels from people. Click a tag to tune it and see its videos.
+
+- **Threshold.** Drag the slider over the histogram to see how many videos would gain and lose the tag. **Apply to library** re-tags every video from its stored score in seconds, without re-reading frames. Videos whose tags a person set never change.
+- **Weight.** Multiplies the AI's raw score. New videos use a new weight at once. Stored scores already include the old weight, so existing videos change only with a full rescore, and the studio says how many and roughly how long.
+- **Prompts.** The phrases CLIP compares each frame against. Edit them, or give a custom tag prompts so the AI can score it (lower its threshold from the 0.99 default once it has scores). **Estimate effect** gives an approximate gain/lose count from stored embeddings. Saved prompts apply to newly processed videos without a restart, and every tag can be restored to its default prompts. Prompt edits are audit-logged.
+- Clip and Movie come from video length, so they have nothing to tune.
+
+### Scoring
+
+The full rescore (with a time estimate measured from your last rescore) and the NudeNet confidence threshold (default 0.5, range 0.1–0.95; detections below it are stored as `null`). This replaces the separate Scoring screen.
+
+### Suggestions
 
 Lists tag suggestions submitted by users with `tags.manage` permission. For each suggestion:
 
-- **Approve** — adds the tag to the vocabulary and records the originating video as `label_source: user_confirmed`.
+- **Add as new tag** — adds the tag to the vocabulary and records the originating video as `label_source: user_confirmed`.
+- **Merge into** — maps the suggestion to an existing tag, picked from a list; originating video tagged with that tag.
 - **Reject** — removes the suggestion; vocabulary unchanged.
-- **Merge** — maps the suggestion to an existing canonical tag; originating video tagged with the canonical name.
 
 ### Display Mappings
 
-JSON editor for `tag_mappings.json`. Maps `ai_signals` field values to human-readable display tags. Changes take effect after saving and reloading the library. File is also editable directly at `{base_path}/tag_mappings.json`.
+Table editor for `tag_mappings.json`. Maps `ai_signals` field values to human-readable display tags. Changes take effect after saving and reloading the library. File is also editable directly at `{base_path}/tag_mappings.json`.
 
-### Legacy Migration
+### Prepare for learning
 
-Bulk-assigns `label_source` values to legacy video tag assignments that predate v4.5.0. This is a one-time convenience tool — the app functions correctly without running it.
-
-## Scoring
-
-Configure AI pipeline weights and thresholds, including the NudeNet confidence threshold (default 0.5, range 0.1–0.95). Detections below the threshold are stored as `null`. A reset-to-defaults action is available.
+Labels legacy tag assignments that predate v4.5.0 as AI-decided, so corrections to them count as training evidence. Shown only while there are any.
 
 ## Duplicates
 
