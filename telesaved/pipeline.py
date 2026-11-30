@@ -96,10 +96,7 @@ def _bind(cfg: dict):
         yolo_model.to("cpu")
     except Exception:
         pass
-    text_tokens = {
-        tag: clip.tokenize(prompts).to(device)
-        for tag, prompts in _cfg["PROMPTS"].items()
-    }
+    text_tokens = _tokenize_prompts(_cfg["PROMPTS"])
 
     # ── FAISS STARTUP INIT ───────────────────────────────────────────────────
     _n_embeddings = len(_cfg["embeddings_store"])
@@ -113,6 +110,32 @@ def _bind(cfg: dict):
             _persist_faiss_index(faiss_index, faiss_keys)
     else:
         faiss_index, faiss_keys = None, []
+
+
+# ── Prompts (editable in AI Tag Studio) ───────────────────────────────────────
+
+def _tokenize_prompts(prompts):
+    return {tag: clip.tokenize(list(phrases)).to(device) for tag, phrases in prompts.items() if phrases}
+
+
+def set_prompts(prompts):
+    """Use new tag prompts from the next video on, without a restart.
+
+    Tokenizes first, then swaps both references at once, so a video being tagged in another
+    thread keeps the snapshot it started with (fused_tag reads text_tokens once)."""
+    global text_tokens
+    tokens = _tokenize_prompts(prompts)
+    _cfg["PROMPTS"] = {tag: list(phrases) for tag, phrases in prompts.items() if phrases}
+    text_tokens = tokens
+
+
+def encode_prompts(phrases):
+    """CLIP text embeddings for phrases, L2-normalized, as a float32 array (n, dim)."""
+    tokens = clip.tokenize(list(phrases)).to(device)
+    with torch.no_grad():
+        feats = clip_model.encode_text(tokens)
+    feats = feats / feats.norm(dim=-1, keepdim=True)
+    return feats.cpu().numpy().astype("float32")
 
 
 # ── NudeNet ───────────────────────────────────────────────────────────────────
@@ -553,16 +576,22 @@ def fused_tag(video_path, rel_path=None):
     if not images:
         raise RuntimeError(f"No readable frame images for {video_path}")
     emb = compute_embedding(images)
-    PROMPTS = _cfg["PROMPTS"]
+    # One snapshot per video: a prompt edit (set_prompts) mid-video applies from the next one.
+    tokens_by_tag = text_tokens
     TAG_WEIGHTS = _cfg["TAG_WEIGHTS"]
     TAG_THRESHOLDS = _cfg["TAG_THRESHOLDS"]
-    raw_score_map = {tag: 0.0 for tag in PROMPTS}
+    raw_score_map = {tag: 0.0 for tag in tokens_by_tag}
+
+    def _bump(tag, amount):
+        if tag in raw_score_map:          # a tag whose prompts were removed has no score to bump
+            raw_score_map[tag] += amount
+
     for img in images:
         image_tensor = preprocess(img).unsqueeze(0).to(device)
         with torch.no_grad():
             image_features = clip_model.encode_image(image_tensor)
             image_features = image_features / image_features.norm(dim=-1, keepdim=True)
-            for tag, tokens in text_tokens.items():
+            for tag, tokens in tokens_by_tag.items():
                 text_features = clip_model.encode_text(tokens)
                 text_features = text_features / text_features.norm(dim=-1, keepdim=True)
                 similarity = (image_features @ text_features.T).squeeze(0)
@@ -576,11 +605,11 @@ def fused_tag(video_path, rel_path=None):
                         if int(c) == 0:
                             people_count += 1
             if people_count > 0:
-                raw_score_map["Adults"] += min(0.05 * people_count, 0.20)
+                _bump("Adults", min(0.05 * people_count, 0.20))
             if people_count >= 2:
-                raw_score_map["Gay"] += 0.015
-                raw_score_map["Straight"] += 0.015
-                raw_score_map["Bisexual"] += 0.015
+                _bump("Gay", 0.015)
+                _bump("Straight", 0.015)
+                _bump("Bisexual", 0.015)
         except Exception as e:
             logger.warning("YOLO analysis warning for %s: %s", video_path, e)
     frame_count = max(len(images), 1)

@@ -1,13 +1,27 @@
-"""AI Tag Studio, phase 1: read-only views of how the tagging AI decided, built from stored data.
+"""AI Tag Studio: how the tagging AI decided, built from stored data, and the tuning maths.
 
 Pure functions over plain dicts so they can be tested without the app. app.py gathers the
-inputs (tags, manual overrides, scores, labels, settings) and passes them in.
-See _bmad-output/specs/spec-ai-tag-studio/.
+inputs (tags, manual overrides, scores, labels, settings) and passes them in, and applies
+any changes these functions plan. See _bmad-output/specs/spec-ai-tag-studio/.
 """
+
+from datetime import datetime
+
+import numpy as np
 
 # Stored scores are normalize_score(...) output, clamped to 0..1.5 (app.py normalize_score).
 SCORE_MAX = 1.5
 HISTOGRAM_BINS = 30  # 0.05 wide
+
+# Clip and Movie are decided by duration in fused_tag, not by score, so they have no tunable
+# threshold, weight or prompts.
+DURATION_TAGS = ("Clip", "Movie")
+
+MAX_PROMPTS = 8
+MAX_PROMPT_LENGTH = 120
+
+# Used for the rescore estimate until the library has finished a reprocess job to measure.
+DEFAULT_SECONDS_PER_VIDEO = 20.0
 
 # Label sources that record a person's decision (everything except ai_inferred).
 PERSON_LABEL_SOURCES = ("user_added", "user_confirmed", "user_corrected",
@@ -35,8 +49,14 @@ def effective_tags(path, ai_tags, overrides):
     return ai_tags.get(path, [])
 
 
+def is_overridden(path, overrides):
+    """A person set this video's tags. Overrides always win over every AI change."""
+    override = overrides.get(path)
+    return isinstance(override, dict) and isinstance(override.get("tags"), list)
+
+
 def build_overview(paths, *, ai_tags, overrides, scores, labels, vocabulary, metadata,
-                   system_tags, custom_tags, prompts, weights, thresholds, bias):
+                   system_tags, custom_tags, prompts, weights, thresholds, bias, customized_prompts=()):
     """One row per vocabulary tag.
 
     paths: the video paths the requester may see. labels: {path: {tag: label_source}}.
@@ -56,6 +76,9 @@ def build_overview(paths, *, ai_tags, overrides, scores, labels, vocabulary, met
             "system": tag in system_tags,
             "custom": tag in custom_tags,
             "ai_scored": tag in prompts,
+            "duration_based": tag in DURATION_TAGS,
+            "prompt_count": len(prompts.get(tag) or []),
+            "prompts_customized": tag in customized_prompts,
             "weight": weights.get(tag),
             "threshold": thresholds.get(tag),
             "feedback_bias": round(float(bias.get(tag, 0.0)), 4),
@@ -163,3 +186,172 @@ def labels_for_tag_change(original_tags, selected_tags, existing_labels, bulk=Fa
         if existing_labels.get(tag) == "ai_inferred":
             out[tag] = prefix + "corrected"
     return out
+
+
+# ── Phase 2: threshold preview and apply (CAP-3) ──────────────────────────────
+
+def threshold_changes(tag, threshold, paths, *, ai_tags, overrides, scores):
+    """What re-applying `threshold` to the stored scores would change, without changing anything.
+
+    The same function plans the preview and the apply, so the preview counts are the changes.
+    gain/lose: AI-decided videos that would gain or lose the tag. A video with no stored score
+    for the tag is left alone. person_kept: person-decided videos whose AI decision would flip;
+    they keep the tags the person set.
+    """
+    threshold = float(threshold)
+    gain, lose, person_kept, unscored = [], [], 0, 0
+    for path in paths:
+        value = _score(scores.get(path), tag)
+        if value is None:
+            unscored += 1
+            continue
+        has = tag in ai_tags.get(path, [])
+        wants = value >= threshold
+        if has == wants:
+            continue
+        if is_overridden(path, overrides):
+            person_kept += 1
+        elif wants:
+            gain.append((path, value))
+        else:
+            lose.append((path, value))
+    # Nearest the threshold first: the videos an admin most wants to eyeball.
+    gain.sort(key=lambda pv: (pv[1] - threshold, pv[0]))
+    lose.sort(key=lambda pv: (threshold - pv[1], pv[0]))
+    return {
+        "tag": tag,
+        "threshold": threshold,
+        "gain": [p for p, _ in gain],
+        "lose": [p for p, _ in lose],
+        "person_kept": person_kept,
+        "unscored": unscored,
+    }
+
+
+def tags_after_threshold(current, tag, gains):
+    """A video's AI tags after the threshold change. Mirrors fused_tag's empty-selection fallback."""
+    if gains:
+        return list(current) + ([tag] if tag not in current else [])
+    remaining = [t for t in current if t != tag]
+    return remaining or ["Clip"]
+
+
+# ── Phase 2: prompts (CAP-15) ─────────────────────────────────────────────────
+
+def clean_prompts(phrases):
+    """Validated prompt phrases, or ValueError with a message for the admin."""
+    if not isinstance(phrases, list):
+        raise ValueError("prompts must be a list of phrases")
+    out, seen = [], set()
+    for raw in phrases:
+        if not isinstance(raw, str):
+            raise ValueError("Each prompt must be text")
+        phrase = " ".join(raw.split())
+        if not phrase:
+            continue
+        if len(phrase) > MAX_PROMPT_LENGTH:
+            raise ValueError(f"Prompts can be at most {MAX_PROMPT_LENGTH} characters")
+        if phrase.lower() in seen:
+            continue
+        seen.add(phrase.lower())
+        out.append(phrase)
+    if not out:
+        raise ValueError("Give at least one prompt phrase")
+    if len(out) > MAX_PROMPTS:
+        raise ValueError(f"At most {MAX_PROMPTS} prompt phrases per tag")
+    return out
+
+
+def effective_prompts(defaults, overrides, vocabulary):
+    """Default prompts with the admin's edits on top, limited to tags that exist."""
+    known = set(vocabulary)
+    out = {tag: list(phrases) for tag, phrases in defaults.items() if tag in known}
+    for tag, phrases in (overrides or {}).items():
+        if tag in known and tag not in DURATION_TAGS and phrases:
+            out[tag] = list(phrases)
+    return out
+
+
+def _mean_similarity(embeddings, text):
+    if text is None or len(text) == 0:
+        return np.zeros(len(embeddings), dtype="float32")
+    return (embeddings @ np.asarray(text, dtype="float32").T).mean(axis=1)
+
+
+def prompt_estimate(paths, *, embeddings, ai_tags, overrides, old_text, new_text, weight, bias, threshold):
+    """Approximate effect of new prompts, from each video's stored mean embedding.
+
+    Approximate on purpose, and labelled so: fused_tag averages the similarity per frame and adds
+    YOLO bumps, while this scores the mean embedding once. Both old and new prompts are scored the
+    same way here, so gain/lose compare like with like. Nothing is changed; a rescore gives the
+    exact effect.
+    """
+    dim = len(new_text[0]) if new_text is not None and len(new_text) else None
+    keys, rows = [], []
+    for path in paths:
+        vec = embeddings.get(path)
+        if vec is None or dim is None or len(vec) != dim:
+            continue
+        keys.append(path)
+        rows.append(vec)
+    result = {"approximate": True, "videos_estimated": len(keys), "without_embedding": len(paths) - len(keys),
+              "with_old": 0, "with_new": 0, "gain": 0, "lose": 0, "person_kept": 0, "mean_new_score": None}
+    if not keys:
+        return result
+    matrix = np.asarray(rows, dtype="float32")
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    matrix = matrix / np.where(norms == 0, 1.0, norms)
+
+    def scored(text):
+        return np.clip(_mean_similarity(matrix, text) * float(weight) + float(bias), 0.0, SCORE_MAX)
+
+    old_scores, new_scores = scored(old_text), scored(new_text)
+    old_sel, new_sel = old_scores >= threshold, new_scores >= threshold
+    result["with_old"] = int(old_sel.sum())
+    result["with_new"] = int(new_sel.sum())
+    result["mean_new_score"] = round(float(new_scores.mean()), 4)
+    for i, path in enumerate(keys):
+        if old_sel[i] == new_sel[i]:
+            continue
+        if is_overridden(path, overrides):
+            result["person_kept"] += 1
+        elif new_sel[i]:
+            result["gain"] += 1
+        else:
+            result["lose"] += 1
+    return result
+
+
+# ── Phase 2: honest full-rescore estimate (CAP-4, first part) ─────────────────
+
+def _parse_time(value):
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def rescore_estimate(n_videos, jobs):
+    """How long a full rescore of n_videos should take.
+
+    Measured from the most recent finished reprocess job when there is one; otherwise a stated
+    default, so the page can say which it is.
+    """
+    best = None
+    for job in jobs:
+        if not str(job.get("kind", "")).startswith("reprocess") or job.get("status") != "complete":
+            continue
+        processed = int(job.get("processed") or 0)
+        start, end = _parse_time(job.get("started_at")), _parse_time(job.get("finished_at"))
+        if processed <= 0 or not start or not end or end <= start:
+            continue
+        if best is None or end > best[0]:
+            best = (end, (end - start).total_seconds() / processed)
+    seconds = best[1] if best else DEFAULT_SECONDS_PER_VIDEO
+    return {
+        "videos": int(n_videos),
+        "seconds_per_video": round(seconds, 2),
+        "estimated_seconds": int(round(seconds * n_videos)),
+        "basis": "measured" if best else "default",
+        "measured_at": best[0].isoformat(timespec="seconds") if best else "",
+    }

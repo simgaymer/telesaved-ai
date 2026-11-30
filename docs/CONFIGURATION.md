@@ -38,7 +38,11 @@ Default mappings include: Gay, Lesbian, Straight, Trans-inclusive, Solo, Group, 
 
 The NudeNet confidence threshold controls how certain the classifier must be before writing an AI signal. The default is `0.5`. Detections below the threshold are stored as `null` rather than committed as low-confidence labels.
 
-Change this value in Administration → Scoring without editing any files.
+Change this value in Administration → Tag Management → Scoring without editing any files.
+
+## Tag prompts
+
+Prompt edits made in AI Tag Studio are stored in `settings.json` under `tag_prompts` (tag → list of phrases), on top of the shipped defaults in `app.py`. Removing a tag's entry restores its defaults.
 
 ## Database schema
 
