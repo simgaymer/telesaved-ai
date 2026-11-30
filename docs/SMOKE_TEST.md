@@ -144,6 +144,8 @@ Use this checklist for every release before merging to `main`. Execute on a clea
 | 9.9 | Admin → Review Studio → accept/skip | Sequential item flow works | |
 | 9.10 | Admin → Tag Management → approve suggestion | Suggestion moves to vocabulary | |
 | 9.11 | Admin → Tag Management → click a tag → drag threshold → Apply | Gain/lose preview, then a toast with the same counts | |
+| 9.11a | Same tag → change the weight → Apply weight | Preview splits instant (raw scores) and needs-rescore counts; toast shows the same gain/lose | |
+| 9.11b | Tag Management → Learning → Retrain now | Toast with the model version; tags with enough decisions show agreement; no video's tags change | |
 | 9.12 | Admin → Users → create user → log in as them | New user can authenticate | |
 | 9.13 | Admin → Logs → view | Log text renders | |
 

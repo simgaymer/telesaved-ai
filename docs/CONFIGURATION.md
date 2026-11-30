@@ -44,13 +44,24 @@ Change this value in Administration → Tag Management → Scoring without editi
 
 Prompt edits made in AI Tag Studio are stored in `settings.json` under `tag_prompts` (tag → list of phrases), on top of the shipped defaults in `app.py`. Removing a tag's entry restores its defaults.
 
+## Learning
+
+AI Tag Studio's learning settings are stored in `settings.json` under `learning`:
+
+- `bulk_weight`: how much a batch decision counts against a one-by-one decision. The default is `0.6` and the allowed range is `0.5`–`0.67`; a value outside it is reset to the default at startup.
+- `model_version` and `trained_at`: written by **Retrain now**.
+
+The learned models themselves live in the database (see below), so metadata backups include them.
+
 ## Database schema
 
-`SQLITE_SCHEMA_VERSION = 2`. Schema migrations run automatically at startup:
+`SQLITE_SCHEMA_VERSION = 3`. Schema migrations run automatically at startup:
 
 - `ai_signals` TEXT column on `videos` table
 - `audio_language` TEXT indexed column on `videos` table
 - `video_tag_labels (path, tag, label_source, created_at)` table
+- `video_raw_scores (path, entry_json, updated_at)` table (4.6.0): each newly processed video's raw per-tag scores, feedback bias and learned part, so weight changes re-apply instantly
+- `learned_tag_models (tag, version, model_json, trained_at)` table (4.6.0): the per-tag learned models from the last retrain
 
 ## Environment overrides
 

@@ -49,6 +49,9 @@ import torch
 from PIL import Image
 from ultralytics import YOLO
 
+import telesaved.learning as _learning
+import telesaved.tag_studio as _tag_studio
+
 logger = logging.getLogger("telesaved")
 
 # ── Module-level config (populated by _bind) ──────────────────────────────────
@@ -60,6 +63,7 @@ clip_model = None
 preprocess = None
 yolo_model = None
 text_tokens: dict = {}
+learned_models: dict = {}   # AI Tag Studio phase 3; swapped whole by set_learned_models
 
 # ── FAISS index globals (set during _bind, copied into app.py after) ─────────
 faiss_index = None
@@ -127,6 +131,12 @@ def set_prompts(prompts):
     tokens = _tokenize_prompts(prompts)
     _cfg["PROMPTS"] = {tag: list(phrases) for tag, phrases in prompts.items() if phrases}
     text_tokens = tokens
+
+
+def set_learned_models(models):
+    """Use these learned tag models (only those with a share) for newly downloaded videos."""
+    global learned_models
+    learned_models = _learning.active_models(models)
 
 
 def encode_prompts(phrases):
@@ -544,7 +554,7 @@ def compute_embedding(images):
 
 # ── Tagging ───────────────────────────────────────────────────────────────────
 
-def fused_tag(video_path, rel_path=None):
+def fused_tag(video_path, rel_path=None, use_learned=True):
     frame_paths = extract_frames(video_path)
     if not frame_paths:
         raise RuntimeError(f"No frames could be extracted from {video_path}")
@@ -613,13 +623,34 @@ def fused_tag(video_path, rel_path=None):
         except Exception as e:
             logger.warning("YOLO analysis warning for %s: %s", video_path, e)
     frame_count = max(len(images), 1)
-    averaged_scores = {tag: (raw_score_map[tag] / frame_count) for tag in raw_score_map}
+    # Rounded before use, so the stored raw entry reproduces the stored score exactly.
+    averaged_scores = {tag: round(raw_score_map[tag] / frame_count, 6) for tag in raw_score_map}
     feedback_bias = _cfg["compute_feedback_bias"]()
+    # Learned models (AI Tag Studio phase 3) only score newly downloaded videos. A rescore of an
+    # existing video stays prompt-only, so learning changes existing tags only through review.
+    models = learned_models if use_learned else {}
+    learned_parts = {}
+    for tag, model in models.items():
+        if tag in averaged_scores:
+            try:
+                learned_parts[tag] = [round(_learning.learned_score(model, emb), 6), float(model["share"])]
+            except Exception as e:
+                logger.warning("Learned score for %s failed on %s: %s", tag, video_path, e)
     weighted_scores = {}
     for tag in averaged_scores:
-        weighted = averaged_scores[tag] * TAG_WEIGHTS.get(tag, 1.0)
-        weighted += feedback_bias.get(tag, 0.0)
-        weighted_scores[tag] = _cfg["normalize_score"](weighted)
+        weighted_scores[tag] = _tag_studio.blended_score(
+            averaged_scores[tag], TAG_WEIGHTS.get(tag, 1.0), feedback_bias.get(tag, 0.0), learned_parts.get(tag))
+    if rel_path and _cfg.get("save_raw_scores"):
+        entry = {
+            "raw": dict(averaged_scores),
+            "bias": {tag: b for tag, b in feedback_bias.items() if tag in averaged_scores and b},
+            "learned": learned_parts,
+            "model_version": max((int(m.get("version") or 0) for m in models.values()), default=0),
+        }
+        try:
+            _cfg["save_raw_scores"](rel_path, entry)
+        except Exception as e:
+            logger.warning("Failed to store raw scores for %s: %s", rel_path, e)
     duration = _cfg["get_video_duration_seconds"](video_path)
     is_clip = duration <= 299.0
     is_movie = duration >= 300.0
@@ -690,7 +721,7 @@ def reprocess_file(rel_path):
     if not abs_path:
         raise FileNotFoundError(rel_path)
     logger.info("Manual reprocess started for %s", rel_path)
-    t, s, emb = fused_tag(abs_path, rel_path=rel_path)
+    t, s, emb = fused_tag(abs_path, rel_path=rel_path, use_learned=False)
     tags[rel_path] = t
     scores_store[rel_path] = s
     embeddings_store[rel_path] = emb

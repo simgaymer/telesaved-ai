@@ -3151,7 +3151,34 @@
     return `${est.videos} video${est.videos !== 1 ? "s" : ""}, about ${fmtEta(est.estimated_seconds)} (${basis})`;
   }
 
-  // Threshold, weight and prompts for one tag (phase 2: CAP-3, CAP-4 first part, CAP-15).
+  const pctOrDash = v => v == null ? "—" : `${Math.round(v * 100)}%`;
+
+  // What a tag's learned model learned from and how it does on held-out decisions (CAP-6).
+  function LearningDetail({ data, hint }) {
+    if (!data) return <div style={hint}>Loading…</div>;
+    if (!data.learnable) return <div style={hint}>Give this tag prompts first: the learned model blends into the AI's prompt score.</div>;
+    const m = data.model, ev = data.current_evidence;
+    const line = (label, value) => <div style={{display:"flex",justifyContent:"space-between",gap:12}}><span style={{color:"var(--muted)"}}>{label}</span><span>{value}</span></div>;
+    return (
+      <div style={{fontSize:12.5,lineHeight:1.7,fontVariantNumeric:"tabular-nums"}}>
+        {m ? (
+          <>
+            <div style={{...hint,marginBottom:4}}>{m.status_text}{m.status === "needs_evidence" && m.needs && ` Needs ${m.needs.positive} more "has it" and ${m.needs.negative} more "doesn't" decisions with a stored embedding.`}</div>
+            {line("Learned from, one by one", `${m.evidence.single_positive} has it · ${m.evidence.single_negative} doesn't`)}
+            {line(`Learned from, in bulk (×${m.bulk_weight})`, `${m.evidence.bulk_positive} has it · ${m.evidence.bulk_negative} doesn't`)}
+            {m.held_out > 0 && line(`Agreement on ${m.held_out} held-out decisions`, <>prompts {pctOrDash(m.agreement.prompt)} → with learning <b>{pctOrDash(m.agreement.blended)}</b></>)}
+            {line("Share of the score", `${Math.round((m.share || 0) * 100)}%`)}
+            <div style={{...hint,marginTop:4}}>Model v{m.version}, trained {String(m.trained_at || "").replace("T", " ").slice(0, 16)}. Used for newly downloaded videos; existing videos change only through reviewed proposals (5.0.0).</div>
+          </>
+        ) : <div style={hint}>Not trained yet. Retrain from the <b>Learning</b> tab.</div>}
+        {ev && (!m || ev.positive !== m.evidence.positive || ev.negative !== m.evidence.negative) && (
+          <div style={{...hint,marginTop:4}}>Decisions now: {ev.positive} has it · {ev.negative} doesn't (minimum {data.min_positive} each). Retrain to use them.</div>
+        )}
+      </div>
+    );
+  }
+
+  // Threshold, weight, learning and prompts for one tag (phases 2–3: CAP-3, CAP-4, CAP-6, CAP-15).
   function TagTuner({ row, histMax, onToast, onChanged }) {
     const [threshold, setThreshold] = useState(row.threshold ?? 0.3);
     const [preview, setPreview] = useState(null);
@@ -3160,6 +3187,9 @@
     const [applying, setApplying] = useState(false);
     const [weight, setWeight] = useState(row.weight ?? 1);
     const [weightNote, setWeightNote] = useState(null);
+    const [weightPreview, setWeightPreview] = useState(null);
+    const [weightConfirm, setWeightConfirm] = useState(false);
+    const [learning, setLearning] = useState(null);
     const [prompts, setPrompts] = useState(null);    // {prompts, defaults, customized, custom, max_prompts, max_length}
     const [draft, setDraft] = useState([]);
     const [estimate, setEstimate] = useState(null);
@@ -3167,7 +3197,7 @@
     const tagUrl = `/api/admin/tag-studio/tags/${encodeURIComponent(row.tag)}`;
 
     useEffect(() => { setThreshold(row.threshold ?? 0.3); setWeight(row.weight ?? 1); }, [row.tag, row.threshold, row.weight]);
-    useEffect(() => { loadPrompts(); setWeightNote(null); setEstimate(null); }, [row.tag]);
+    useEffect(() => { loadPrompts(); loadLearning(); setWeightNote(null); setEstimate(null); }, [row.tag]);
     async function loadPrompts() {
       try { const r = await api(`${tagUrl}/prompts`); setPrompts(r); setDraft(r.prompts.length ? r.prompts : [""]); }
       catch (e) { onToast(e.message, "error"); }
@@ -3195,13 +3225,27 @@
       } catch (e) { onToast(e.message, "error"); }
       setApplying(false);
     }
+    // Weight preview (phase 3, CAP-4): videos with stored raw scores re-score instantly.
+    const weightMoved = weight !== "" && Number(weight) !== Number(row.weight);
+    useEffect(() => {
+      if (!weightMoved) { setWeightPreview(null); return; }
+      const t = setTimeout(async () => {
+        try { setWeightPreview(await api(`${tagUrl}/weight/preview`, { method: "POST", body: JSON.stringify({ weight: Number(weight) }) })); }
+        catch (e) { setWeightPreview(null); }
+      }, 300);
+      return () => clearTimeout(t);
+    }, [weight, row.tag, row.weight]);
     async function saveWeight() {
-      setBusy("weight");
+      setWeightConfirm(false); setBusy("weight");
       try {
         const r = await api(`${tagUrl}/weight`, { method: "POST", body: JSON.stringify({ weight: Number(weight) }) });
-        setWeightNote(r); onToast(`Weight ${r.weight} saved`); onChanged();
+        setWeightNote(r); setWeightPreview(null);
+        onToast(`Weight ${r.weight} applied: ${r.instant} re-scored (+${r.gained} / −${r.lost})`); onChanged();
       } catch (e) { onToast(e.message, "error"); }
       setBusy("");
+    }
+    async function loadLearning() {
+      try { setLearning(await api(`${tagUrl}/learning`)); } catch (e) { setLearning(null); }
     }
     const cleanDraft = draft.map(p => p.trim()).filter(Boolean);
     async function estimatePrompts() {
@@ -3288,18 +3332,50 @@
         </div>
 
         <div style={section}>
+          {weightConfirm && weightPreview && (
+            <ConfirmModal message={`Set ${row.label}'s weight to ${Number(weight)}? ${weightPreview.instant} video${weightPreview.instant !== 1 ? "s" : ""} re-score now: ${weightPreview.gain} gain the tag and ${weightPreview.lose} lose it.${weightPreview.person_kept ? ` ${weightPreview.person_kept} whose tags a person set stay as they are.` : ""}${weightPreview.needs_rescore ? ` ${weightPreview.needs_rescore} older video${weightPreview.needs_rescore !== 1 ? "s" : ""} keep their scores until a full rescore.` : ""}`}
+                          onConfirm={saveWeight} onCancel={() => setWeightConfirm(false)} confirmLabel="Apply" confirmClass="btn-primary" />
+          )}
           <div style={head}>Weight</div>
           <div style={{display:"flex",gap:8,alignItems:"center"}}>
             <input className="field" type="number" min={0.1} max={3} step={0.01} value={weight} onChange={e => setWeight(e.target.value)} style={{width:90}} />
             <span style={hint}>default {row.default_weight ?? "—"}</span>
             <div style={{flex:1}} />
-            <button className="btn btn-primary btn-sm" disabled={busy === "weight" || Number(weight) === Number(row.weight)} onClick={saveWeight}>Save weight</button>
+            {weightMoved && <button className="btn btn-secondary btn-sm" onClick={() => setWeight(row.weight)}>Undo</button>}
+            <button className="btn btn-primary btn-sm" disabled={busy === "weight" || !weightMoved || !weightPreview} onClick={() => setWeightConfirm(true)}>Apply weight</button>
           </div>
+          {weightMoved && (
+            <div style={{fontSize:13,marginTop:8,fontVariantNumeric:"tabular-nums"}}>
+              {!weightPreview ? <span style={{color:"var(--muted)"}}>Counting…</span> : (
+                <>
+                  <div>
+                    <b>Instant:</b> {weightPreview.instant} video{weightPreview.instant !== 1 ? "s" : ""} with stored raw scores{" · "}
+                    <span style={{color:"var(--accent)",fontWeight:600}}>+{weightPreview.gain}</span>{" / "}
+                    <span style={{color:"var(--danger)",fontWeight:600}}>−{weightPreview.lose}</span>
+                    {weightPreview.person_kept > 0 && <span style={{color:"var(--muted)"}}> · {weightPreview.person_kept} person-set kept</span>}
+                  </div>
+                  {weightPreview.needs_rescore > 0 && (
+                    <div style={{...hint,marginTop:4}}>
+                      <b>Needs a full rescore:</b> {weightPreview.needs_rescore} video{weightPreview.needs_rescore !== 1 ? "s" : ""} processed before raw scores were kept (4.6.0). They keep their scores until you run one from the <b>Scoring</b> tab ({rescoreLine({...weightPreview.rescore, videos: weightPreview.needs_rescore, estimated_seconds: weightPreview.rescore.seconds_per_video * weightPreview.needs_rescore})}).
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
           <div style={{...hint,marginTop:8}}>
-            {weightNote
-              ? <>Saved. Newly processed videos use it now. The {weightNote.needs_rescore} videos already in the library keep their scores until a full rescore ({rescoreLine(weightNote.rescore)}). Start it from the <b>Scoring</b> tab.</>
-              : <>Multiplies the AI's raw score before the threshold. Stored scores already include the old weight, so existing videos change only with a full rescore.</>}
+            {weightNote && !weightMoved
+              ? <>Applied. {weightNote.instant} video{weightNote.instant !== 1 ? "s" : ""} re-scored from raw scores; newly processed videos use it too.{weightNote.needs_rescore > 0 && <> {weightNote.needs_rescore} older video{weightNote.needs_rescore !== 1 ? "s" : ""} change only with a full rescore.</>}</>
+              : <>Multiplies the AI's raw score before the threshold. Videos processed since 4.6.0 keep their raw scores, so they re-score instantly. Older videos need a full rescore.</>}
           </div>
+        </div>
+
+        <div style={section}>
+          <div style={{display:"flex",alignItems:"baseline",gap:8,marginBottom:6}}>
+            <div style={head}>Learning</div>
+            {learning?.model?.status === "active" && <span className="chip chip-green">{Math.round(learning.model.share * 100)}% learned</span>}
+          </div>
+          <LearningDetail data={learning} hint={hint} />
         </div>
 
         <div style={{...section, flex:"1 1 100%"}}>
@@ -3374,7 +3450,7 @@
         <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:14}}>
           <div style={{fontWeight:600,marginBottom:6}}>Full rescore</div>
           <div style={hint}>
-            Re-reads frames and rescores every video with the current prompts and weights. Needed after a weight or prompt change; a threshold change doesn't need it.
+            Re-reads frames and rescores every video with the current prompts and weights, and stores raw scores so later weight changes apply instantly. Needed after a prompt change, and for a weight change to reach videos processed before 4.6.0. A threshold change never needs it. The rescore uses prompt scores only: learning changes existing videos only through reviewed proposals.
             {est && <><br />{rescoreLine(est)}.</>}
           </div>
           <div style={{display:"flex",gap:8,marginTop:10,alignItems:"center"}}>
@@ -3391,6 +3467,87 @@
           </div>
         </div>
         <div style={hint}>Per-tag thresholds, weights and prompts are on the <b>Tags</b> tab: click a tag to tune it.</div>
+      </div>
+    );
+  }
+
+  // Learning from people's tag decisions (phase 3: CAP-5, CAP-6).
+  function StudioLearningTab({ onToast, onChanged, onOpenTag }) {
+    const [data, setData] = useState(null);
+    const [bulk, setBulk] = useState(0.6);
+    const [busy, setBusy] = useState("");
+    async function load() {
+      try { const r = await api("/api/admin/tag-studio/learning"); setData(r); setBulk(r.bulk_weight); }
+      catch (e) { onToast(e.message, "error"); }
+    }
+    useEffect(() => { load(); }, []);
+    async function retrain() {
+      setBusy("retrain");
+      try {
+        const r = await api("/api/admin/tag-studio/learning/retrain", { method: "POST" });
+        setData(r); onChanged();
+        onToast(`Model v${r.retrained.version} trained: ${r.retrained.active.length} tag${r.retrained.active.length !== 1 ? "s" : ""} now use learning`);
+      } catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+    async function saveBulk() {
+      setBusy("bulk");
+      try { const r = await api("/api/admin/tag-studio/learning/settings", { method: "POST", body: JSON.stringify({ bulk_weight: Number(bulk) }) }); setData(r); onToast("Bulk weight saved. It counts from the next retrain."); }
+      catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+    const hint = { fontSize:12, color:"var(--muted)", lineHeight:1.6 };
+    if (!data) return <div style={hint}>Loading…</div>;
+    const rows = Object.values(data.tags).filter(r => r.learnable)
+      .sort((a, b) => ((b.model?.share || 0) - (a.model?.share || 0)) || ((b.current_evidence.positive + b.current_evidence.negative) - (a.current_evidence.positive + a.current_evidence.negative)));
+    const statusChip = m => !m ? <span className="chip chip-muted">not trained</span>
+      : m.status === "active" ? <span className="chip chip-green">{Math.round(m.share * 100)}% learned</span>
+      : m.status === "needs_evidence" ? <span className="chip chip-muted">needs decisions</span>
+      : <span className="chip chip-orange">{m.status === "no_gain" ? "no gain yet" : "too few held out"}</span>;
+    return (
+      <div style={{display:"grid",gap:16}}>
+        <div style={{display:"flex",gap:16,flexWrap:"wrap"}}>
+          <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:14,flex:"1 1 340px"}}>
+            <div style={{fontWeight:600,marginBottom:6}}>Retrain</div>
+            <div style={hint}>
+              Trains a small model per tag on what people decided: tags they added, kept or removed, one by one or in bulk. The AI's own decisions are never used. Reads only stored data and takes seconds.
+              A tag's model gets a share of the score only when it beats the prompts on held-out decisions. The share is used for newly downloaded videos. Existing videos change only through reviewed proposals, which arrive with 5.0.0.
+              <br />{data.model_version ? <>Current model v{data.model_version}, trained {String(data.trained_at).replace("T", " ").slice(0, 16)}.</> : "No model trained yet."}
+              {" "}{data.raw_scores} of {data.videos} videos have raw scores.
+            </div>
+            <div style={{marginTop:10}}><button className="btn btn-primary btn-sm" disabled={busy === "retrain" || data.running} onClick={retrain}>{busy === "retrain" ? "Training…" : "Retrain now"}</button></div>
+          </div>
+          <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:14,flex:"1 1 260px"}}>
+            <div style={{fontWeight:600,marginBottom:6}}>Bulk decisions count as</div>
+            <div style={hint}>How much one decision made in a batch (Review Studio batch actions) counts against one made video by video. {data.bulk_weight_range[0]}–{data.bulk_weight_range[1]}.</div>
+            <div style={{display:"flex",gap:8,marginTop:10,alignItems:"center"}}>
+              <input className="field" type="number" step="0.01" min={data.bulk_weight_range[0]} max={data.bulk_weight_range[1]} value={bulk} onChange={e => setBulk(e.target.value)} style={{width:90}} />
+              <button className="btn btn-primary btn-sm" disabled={busy === "bulk" || Number(bulk) === Number(data.bulk_weight)} onClick={saveBulk}>Save</button>
+            </div>
+          </div>
+        </div>
+        <div style={{overflowX:"auto"}}>
+          <table className="stbl">
+            <thead><tr><th>Tag</th><th>Status</th><th>Has it</th><th>Doesn't</th><th>In bulk</th><th>Held-out agreement</th></tr></thead>
+            <tbody>
+              {rows.map(r => {
+                const m = r.model, ev = r.current_evidence;
+                return (
+                  <tr key={r.tag} style={{cursor:"pointer"}} onClick={() => onOpenTag(r.tag)}>
+                    <td style={{fontWeight:600}}>{r.tag}</td>
+                    <td>{statusChip(m)}</td>
+                    <td style={{fontVariantNumeric:"tabular-nums"}}>{ev.positive}<span style={{color:"var(--muted)"}}> / {data.min_positive}</span></td>
+                    <td style={{fontVariantNumeric:"tabular-nums"}}>{ev.negative}<span style={{color:"var(--muted)"}}> / {data.min_negative}</span></td>
+                    <td style={{fontVariantNumeric:"tabular-nums"}}>{ev.bulk_positive + ev.bulk_negative}</td>
+                    <td style={{fontVariantNumeric:"tabular-nums"}}>{m && m.held_out > 0 ? <>{pctOrDash(m.agreement.prompt)} → <b>{pctOrDash(m.agreement.blended)}</b> <span style={{color:"var(--muted)"}}>({m.held_out})</span></> : "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {rows.length === 0 && <div style={hint}>No AI-scored tags yet.</div>}
+        </div>
+        <div style={hint}>Counts are people's decisions on videos now; a model needs {data.min_positive} of each, with a stored embedding. Click a tag to see its details.</div>
       </div>
     );
   }
@@ -3615,6 +3772,7 @@
         <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
           {tabBtn("tags", "Tags")}
           {tabBtn("suggestions", <>Suggestions {pending > 0 && <span className="chip chip-orange" style={{marginLeft:4}}>{pending}</span>}</>)}
+          {tabBtn("learning", <>Learning {overview?.model_version > 0 && <span className="chip chip-muted" style={{marginLeft:4}}>v{overview.model_version}</span>}</>)}
           {tabBtn("scoring", <>Scoring {overview?.rescore_running && <span className="chip chip-orange" style={{marginLeft:4}}>rescoring</span>}</>)}
           {tabBtn("mappings", "Display mappings")}
           {migration && migration.unlabeled_tags > 0 && tabBtn("prepare", <>Prepare for learning <span className="chip chip-orange" style={{marginLeft:4}}>{migration.unlabeled_tags}</span></>)}
@@ -3661,6 +3819,7 @@
                               {r.hidden && <span className="chip chip-muted">hidden</span>}
                               {r.locked && <span className="chip chip-muted">🔒</span>}
                               {!r.ai_scored && <span className="chip chip-orange" title="This tag has no CLIP prompts, so the AI never assigns it. Only people can.">manual only</span>}
+                              {r.learning?.status === "active" && <span className="chip chip-green" title={`Learned from people's decisions: ${Math.round(r.learning.share * 100)}% of the score for newly downloaded videos`}>{Math.round(r.learning.share * 100)}% learned</span>}
                             </div>
                           </td>
                           <td style={{minWidth:120}}>
@@ -3700,7 +3859,7 @@
               {rows.length === 0 && <div style={{color:"var(--muted)",padding:12}}>No tags match "{filter}".</div>}
             </div>
             <div style={{fontSize:11,color:"var(--muted)",marginTop:10}}>
-              Click a tag to tune its threshold, weight and prompts and to see its videos. Learning from people's labels comes in the next phase.
+              Click a tag to tune its threshold, weight and prompts, see what it learned and see its videos. Retrain on the <b>Learning</b> tab.
             </div>
           </div>
           )
@@ -3731,6 +3890,8 @@
             </div>
           ))
         )}
+
+        {tab === "learning" && <StudioLearningTab onToast={onToast} onChanged={loadOverview} onOpenTag={t => { setFilter(""); setOpenTag(t); setTab("tags"); }} />}
 
         {tab === "scoring" && <StudioScoringTab overview={overview} onToast={onToast} onChanged={loadOverview} />}
 

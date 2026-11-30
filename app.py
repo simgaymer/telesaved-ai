@@ -36,6 +36,7 @@ import telesaved.oidc as _oidc
 import telesaved.jobs as _jobs
 import telesaved.pipeline as _pipeline
 import telesaved.tag_studio as _tag_studio
+import telesaved.learning as _learning
 import telesaved.sources as _sources
 # ================= CONFIG =================
 APP_DIR = os.path.dirname(__file__)
@@ -611,6 +612,17 @@ settings_data = load_json(SETTINGS_FILE, DEFAULT_SETTINGS)
 settings_data.setdefault("tag_weights", {})
 settings_data.setdefault("tag_thresholds", {})
 settings_data.setdefault("tag_prompts", {})
+def get_learning_settings():
+    """AI Tag Studio learning settings, with the bulk weight kept inside its allowed range."""
+    learning = settings_data.setdefault("learning", {})
+    if not isinstance(learning, dict):
+        learning = settings_data["learning"] = {}
+    try:
+        learning["bulk_weight"] = _learning.clean_bulk_weight(learning.get("bulk_weight", _learning.BULK_WEIGHT_DEFAULT))
+    except (TypeError, ValueError):
+        learning["bulk_weight"] = _learning.BULK_WEIGHT_DEFAULT
+    return learning
+get_learning_settings()
 settings_data.setdefault("auto_refresh", "10")
 settings_data.setdefault("download_directory", BASE_PATH)
 settings_data.setdefault("video_sources", ["me"])
@@ -2001,6 +2013,7 @@ tags             = _state.tags
 scores_store     = _state.scores_store
 embeddings_store = _state.embeddings_store
 metadata_store   = _state.metadata_store
+raw_scores_store = _state.raw_scores_store   # AI Tag Studio phase 3; written via _state helpers
 def save_state():
     _state.save_state()
 def compute_library_dashboard_stats(probe_missing_limit=25):
@@ -2519,6 +2532,7 @@ _pipeline._bind({
     "save_state":                   save_state,
     "save_ai_signals":              save_ai_signals,
     "write_ai_tag_labels":          write_ai_tag_labels,
+    "save_raw_scores":              _state.save_raw_scores,
     "compute_feedback_bias":        compute_feedback_bias,
     "get_video_duration_seconds":   get_video_duration_seconds,
     "normalize_score":              normalize_score,
@@ -2548,6 +2562,8 @@ def sync_pipeline_tag_config():
     _pipeline._cfg["TAG_WEIGHTS"] = TAG_WEIGHTS
     _pipeline._cfg["TAG_THRESHOLDS"] = TAG_THRESHOLDS
     _pipeline.set_prompts(refresh_prompts())
+    _pipeline.set_learned_models(_state.load_learned_models())
+_pipeline.set_learned_models(_state.load_learned_models())
 # Forwarding aliases — all existing call sites resolve through these names.
 def run_nudenet_analysis(frame_paths, threshold=None):
     return _pipeline.run_nudenet_analysis(frame_paths, threshold=threshold)
@@ -2690,6 +2706,7 @@ def active_record_snapshot(rel_path):
         "tags": list(tags.get(rel_path, [])),
         "scores": scores_store.get(rel_path, {}),
         "embedding": embeddings_store.get(rel_path),
+        "raw_scores": raw_scores_store.get(rel_path),
         "metadata": metadata_store.get(rel_path, {}),
         "manual_override": feedback_data.get("manual_overrides", {}).get(rel_path),
     }
@@ -2753,6 +2770,7 @@ def soft_delete_indexed_file(rel_path):
     tags.pop(rel_path, None)
     scores_store.pop(rel_path, None)
     embeddings_store.pop(rel_path, None)
+    _state.delete_raw_scores(rel_path)
     metadata_store.pop(rel_path, None)
     feedback_data.get("manual_overrides", {}).pop(rel_path, None)
     save_state()
@@ -2806,6 +2824,8 @@ def restore_trash_item(trash_id):
     scores_store[rel_path] = snapshot.get("scores", {})
     if snapshot.get("embedding") is not None:
         embeddings_store[rel_path] = snapshot.get("embedding")
+    if isinstance(snapshot.get("raw_scores"), dict):
+        _state.save_raw_scores(rel_path, snapshot["raw_scores"])
     if snapshot.get("metadata") is not None:
         metadata_store[rel_path] = snapshot.get("metadata") or {}
         metadata_store[rel_path]["restored_at"] = now_stamp()
@@ -2969,6 +2989,7 @@ def restore_metadata_backup(path):
     settings_data.setdefault("automation_rules", [])
     settings_data.setdefault("privacy", {})
     settings_data.setdefault("tag_prompts", {})
+    get_learning_settings()
     get_privacy_settings()
     refresh_tag_globals()
     sync_pipeline_tag_config()
@@ -5294,6 +5315,7 @@ def remove_index_entry_for_missing_file(rel_path):
     tags.pop(rel_path, None)
     scores_store.pop(rel_path, None)
     embeddings_store.pop(rel_path, None)
+    _state.delete_raw_scores(rel_path)
     metadata_store.pop(rel_path, None)
     feedback_data.get("manual_overrides", {}).pop(rel_path, None)
     return {"path": rel_path, "removed": True, "removed_hash": removed_hash}
@@ -5489,6 +5511,8 @@ def rename_indexed_file(rel_path, requested_name):
         scores_store[new_rel_path] = scores_store.pop(rel_path)
     if rel_path in embeddings_store:
         embeddings_store[new_rel_path] = embeddings_store.pop(rel_path)
+    if rel_path in raw_scores_store:
+        _state.rename_raw_scores(rel_path, new_rel_path)
     if rel_path in metadata_store:
         metadata_store[new_rel_path] = metadata_store.pop(rel_path)
         metadata_store[new_rel_path]["renamed_at"] = datetime.now().isoformat(timespec="seconds")
@@ -6796,9 +6820,15 @@ async def api_tag_studio_overview(request):
         thresholds=TAG_THRESHOLDS, bias=compute_feedback_bias(),
         customized_prompts=set(settings_data.get("tag_prompts") or {}),
     )
+    models = _state.load_learned_models()
     for row in payload["tags"]:
         row["default_threshold"] = DEFAULT_TAG_THRESHOLDS.get(row["tag"], 0.99)
         row["default_weight"] = DEFAULT_TAG_WEIGHTS.get(row["tag"], 1.0)
+        model = models.get(row["tag"]) or {}
+        row["learning"] = {"status": model.get("status", ""), "share": float(model.get("share") or 0.0),
+                           "agreement": model.get("agreement") or {}} if model else None
+    payload["raw_scores"] = len(raw_scores_store)
+    payload["model_version"] = int(get_learning_settings().get("model_version") or 0)
     payload["pending_suggestions"] = len(_state.list_suggestions("pending"))
     payload["nudenet_threshold"] = settings_data.get("nudenet_threshold", DEFAULT_NUDENET_THRESHOLD)
     payload["rescore_running"] = bool(bulk_job.get("running"))
@@ -6920,10 +6950,17 @@ async def api_tag_studio_threshold_apply(request):
     return web.json_response({"ok": True, "tag": tag, "threshold": threshold, "previous_threshold": old,
                               "gained": len(plan["gain"]), "lost": len(plan["lose"]),
                               "person_kept": plan["person_kept"]})
-@routes.post("/api/admin/tag-studio/tags/{tag}/weight")
-async def api_tag_studio_weight(request):
-    """Set a tag's weight. Stored scores already include the old weight and raw scores aren't
-    stored yet, so existing videos change only through a full rescore; the reply says so."""
+def _studio_weight_plan(tag, weight):
+    return _tag_studio.weight_changes(tag, weight, TAG_THRESHOLDS.get(tag, 0.22), list(tags.keys()), ai_tags=tags,
+                                      overrides=feedback_data.get("manual_overrides", {}),
+                                      raw_entries=raw_scores_store)
+def _studio_weight_refs(plan, key, limit=12):
+    return [{"path": p, "filename": short_name(p), "thumb_url": f"/thumbs/{thumb_rel_path_for_file(p)}",
+             "score": plan["scores"].get(p)} for p in plan[key][:limit]]
+@routes.post("/api/admin/tag-studio/tags/{tag}/weight/preview")
+async def api_tag_studio_weight_preview(request):
+    """What a weight change would do (CAP-4): videos with stored raw scores re-score instantly;
+    the rest are counted, since only a full rescore can update them."""
     tag, error = _studio_tunable_tag(request)
     if error:
         return error
@@ -6931,13 +6968,53 @@ async def api_tag_studio_weight(request):
         weight = _studio_number(await _studio_json(request), "weight", 0.1, 3.0)
     except ValueError as e:
         return _studio_error(str(e))
+    plan = await asyncio.to_thread(_studio_weight_plan, tag, weight)
+    return web.json_response({
+        "ok": True, "tag": tag, "weight": weight, "current_weight": TAG_WEIGHTS.get(tag),
+        "instant": plan["instant"], "needs_rescore": plan["needs_rescore"],
+        "gain": len(plan["gain"]), "lose": len(plan["lose"]), "person_kept": plan["person_kept"],
+        "gain_sample": _studio_weight_refs(plan, "gain"), "lose_sample": _studio_weight_refs(plan, "lose"),
+        "rescore": _studio_rescore_estimate(),
+    })
+@routes.post("/api/admin/tag-studio/tags/{tag}/weight")
+async def api_tag_studio_weight(request):
+    """Set a tag's weight and re-apply it instantly to every video with stored raw scores (CAP-4).
+    Videos processed before raw scores were stored keep their scores until a full rescore; the
+    reply counts them and estimates the rescore. Person-set tags never change."""
+    tag, error = _studio_tunable_tag(request)
+    if error:
+        return error
+    if bulk_job.get("running"):
+        return _studio_error("A rescore is running. Change the weight when it finishes.", 409)
+    try:
+        weight = _studio_number(await _studio_json(request), "weight", 0.1, 3.0)
+    except ValueError as e:
+        return _studio_error(str(e))
     old = TAG_WEIGHTS.get(tag)
-    TAG_WEIGHTS[tag] = weight
-    save_settings()
+
+    def _apply():
+        plan = _studio_weight_plan(tag, weight)
+        for path, value in plan["scores"].items():
+            scores_store.setdefault(path, {})[tag] = value
+        for path in plan["gain"]:
+            tags[path] = _tag_studio.tags_after_threshold(tags.get(path, []), tag, True)
+            write_ai_tag_labels(path, [tag])
+        for path in plan["lose"]:
+            tags[path] = _tag_studio.tags_after_threshold(tags.get(path, []), tag, False)
+        TAG_WEIGHTS[tag] = weight
+        save_settings()
+        if plan["scores"]:
+            save_state()
+        return plan
+    plan = await asyncio.to_thread(_apply)
     _actor = (auth_current_user(request) or {}).get("username") or "system"
-    append_audit_log(_actor, "tag.weight", f"{tag} weight {old} -> {weight}")
+    append_audit_log(_actor, "tag.weight",
+                     f"{tag} weight {old} -> {weight}: {plan['instant']} re-scored instantly "
+                     f"(+{len(plan['gain'])} -{len(plan['lose'])}), {plan['needs_rescore']} need a rescore")
     return web.json_response({"ok": True, "tag": tag, "weight": weight, "previous_weight": old,
-                              "instant": 0, "needs_rescore": len(tags), "rescore": _studio_rescore_estimate()})
+                              "instant": plan["instant"], "needs_rescore": plan["needs_rescore"],
+                              "gained": len(plan["gain"]), "lost": len(plan["lose"]),
+                              "person_kept": plan["person_kept"], "rescore": _studio_rescore_estimate()})
 @routes.get("/api/admin/tag-studio/rescore")
 async def api_tag_studio_rescore_estimate(request):
     return web.json_response({"ok": True, **_studio_rescore_estimate()})
@@ -7006,6 +7083,110 @@ async def api_tag_studio_prompts_estimate(request):
         logger.warning("Prompt estimate failed for %s: %s", tag, e)
         return _studio_error("Couldn't run CLIP for the estimate. You can still save and rescore.", 503)
     return web.json_response({"ok": True, "tag": tag, "threshold": TAG_THRESHOLDS.get(tag), **result})
+
+# ── AI Tag Studio, phase 3: learning from people's tag decisions (CAP-5, CAP-6) ──
+learning_retrain = {"running": False}
+def _learnable_tags():
+    """Tags the AI scores from prompts; a learned model blends into that score."""
+    return [t for t in PREDEFINED_TAGS if t in PROMPTS and t not in _tag_studio.DURATION_TAGS]
+def _prompt_scores_for(tag):
+    """Each video's prompt-only score for a tag: from its raw entry at today's weight, or the stored
+    score for videos processed before raw scores were kept (those never had a learned share)."""
+    weight = TAG_WEIGHTS.get(tag, 1.0)
+    out = {}
+    for path in tags:
+        value = _tag_studio.prompt_score_from_entry(raw_scores_store.get(path), tag, weight)
+        if value is None:
+            value = (scores_store.get(path) or {}).get(tag)
+        if value is not None:
+            out[path] = float(value)
+    return out
+def _library_labels():
+    """People's labels for videos still in the library. Rows for trashed or removed videos stay in
+    the table (a restore brings them back) but aren't evidence while the video is gone."""
+    return {path: labels for path, labels in all_tag_labels().items() if path in tags}
+def _learning_payload():
+    learning = get_learning_settings()
+    models = _state.load_learned_models()
+    labels = _library_labels()
+    rows = {}
+    for tag in PREDEFINED_TAGS:
+        if tag in _tag_studio.DURATION_TAGS:
+            continue
+        current = _learning.evidence_counts(_learning.label_samples(tag, labels, learning["bulk_weight"]))
+        rows[tag] = {"tag": tag, "learnable": tag in PROMPTS, "current_evidence": current,
+                     "model": _learning.summary(models.get(tag))}
+    return {
+        "ok": True, "model_version": int(learning.get("model_version") or 0),
+        "trained_at": learning.get("trained_at") or "", "bulk_weight": learning["bulk_weight"],
+        "bulk_weight_range": [_learning.BULK_WEIGHT_MIN, _learning.BULK_WEIGHT_MAX],
+        "min_positive": _learning.MIN_POSITIVE, "min_negative": _learning.MIN_NEGATIVE,
+        "running": learning_retrain["running"], "raw_scores": len(raw_scores_store), "videos": len(tags),
+        "tags": rows,
+    }
+@routes.get("/api/admin/tag-studio/learning")
+async def api_tag_studio_learning(request):
+    """What each tag's model learned from, and how it does on held-out decisions (CAP-6)."""
+    return web.json_response(await asyncio.to_thread(_learning_payload))
+@routes.get("/api/admin/tag-studio/tags/{tag}/learning")
+async def api_tag_studio_tag_learning(request):
+    tag, error = _studio_tunable_tag(request)
+    if error:
+        return error
+    payload = await asyncio.to_thread(_learning_payload)
+    return web.json_response({"ok": True, "model_version": payload["model_version"],
+                              "trained_at": payload["trained_at"], "bulk_weight": payload["bulk_weight"],
+                              "min_positive": payload["min_positive"], "min_negative": payload["min_negative"],
+                              **payload["tags"][tag]})
+@routes.post("/api/admin/tag-studio/learning/retrain")
+async def api_tag_studio_learning_retrain(request):
+    """Retrain every tag's model from people's labels and stored embeddings (CAP-5). Reads only
+    stored data. Newly downloaded videos use the new models; existing videos' tags don't change."""
+    if learning_retrain["running"]:
+        return _studio_error("Retraining is already running.", 409)
+    learning_retrain["running"] = True
+    try:
+        learning = get_learning_settings()
+        version = int(learning.get("model_version") or 0) + 1
+        trained_at = now_stamp()
+        to_train = _learnable_tags()
+
+        def _train():
+            models = _learning.retrain(
+                to_train, labels=_library_labels(), embeddings=embeddings_store,
+                prompt_scores_for=_prompt_scores_for, thresholds=TAG_THRESHOLDS,
+                bulk_weight=learning["bulk_weight"], version=version, trained_at=trained_at)
+            _state.replace_learned_models(models, version, trained_at)
+            return models
+        models = await asyncio.to_thread(_train)
+        learning["model_version"] = version
+        learning["trained_at"] = trained_at
+        save_settings()
+        _pipeline.set_learned_models(models)
+    finally:
+        learning_retrain["running"] = False
+    active = sorted(t for t, m in models.items() if m.get("status") == "active")
+    _actor = (auth_current_user(request) or {}).get("username") or "system"
+    append_audit_log(_actor, "tag.learning.retrain",
+                     f"model v{version}: {len(models)} tags trained, {len(active)} with a learned share")
+    payload = await asyncio.to_thread(_learning_payload)
+    payload["retrained"] = {"version": version, "tags": len(models), "active": active}
+    return web.json_response(payload)
+@routes.post("/api/admin/tag-studio/learning/settings")
+async def api_tag_studio_learning_settings(request):
+    """Set how much a bulk decision counts against a one-by-one decision (0.5–0.67)."""
+    data = await _studio_json(request)
+    try:
+        bulk_weight = _learning.clean_bulk_weight(data.get("bulk_weight"))
+    except (TypeError, ValueError):
+        return _studio_error(f"bulk_weight must be between {_learning.BULK_WEIGHT_MIN} and {_learning.BULK_WEIGHT_MAX}")
+    learning = get_learning_settings()
+    old = learning["bulk_weight"]
+    learning["bulk_weight"] = bulk_weight
+    save_settings()
+    _actor = (auth_current_user(request) or {}).get("username") or "system"
+    append_audit_log(_actor, "tag.learning.settings", f"bulk weight {old} -> {bulk_weight}")
+    return web.json_response(await asyncio.to_thread(_learning_payload))
 @routes.get("/api/tags/mappings")
 async def api_tags_mappings_get(request):
     """Return current tag mappings. Loads fresh from disk each call (hot-reload)."""

@@ -38,13 +38,25 @@ Single-item sequential review workflow. Each video is presented one at a time wi
 One row per tag: videos carrying it (decided by the AI vs. set by a person), a confidence histogram with the threshold marked, threshold, weight, the nudge from recent edits, and training labels from people. Click a tag to tune it and see its videos.
 
 - **Threshold.** Drag the slider over the histogram to see how many videos would gain and lose the tag. **Apply to library** re-tags every video from its stored score in seconds, without re-reading frames. Videos whose tags a person set never change.
-- **Weight.** Multiplies the AI's raw score. New videos use a new weight at once. Stored scores already include the old weight, so existing videos change only with a full rescore, and the studio says how many and roughly how long.
+- **Weight.** Multiplies the AI's raw score. Videos processed since 4.6.0 keep their raw scores, so a new weight re-scores and re-tags them instantly, with a gain/lose preview first. Videos processed earlier change only with a full rescore, and the studio counts them and estimates how long it would take. Videos whose tags a person set never change.
+- **Learning.** What the tag's learned model learned from: one-by-one and bulk decisions, agreement on held-out decisions with prompts alone and with learning, and the share of the score learning gets.
 - **Prompts.** The phrases CLIP compares each frame against. Edit them, or give a custom tag prompts so the AI can score it (lower its threshold from the 0.99 default once it has scores). **Estimate effect** gives an approximate gain/lose count from stored embeddings. Saved prompts apply to newly processed videos without a restart, and every tag can be restored to its default prompts. Prompt edits are audit-logged.
 - Clip and Movie come from video length, so they have nothing to tune.
 
+### Learning
+
+**Retrain now** trains a small model per AI-scored tag on people's decisions: tags they added, kept or removed, one by one or in bulk. The AI's own decisions are never used. Retraining reads only stored data (embeddings, labels, raw scores) and takes seconds.
+
+- A tag needs at least 20 "has it" and 20 "doesn't" decisions on videos with a stored embedding.
+- One decision in five is held out to check the model. The model gets a share of the score (at most 80 %) only when it beats the prompts on those held-out decisions. The share grows with the improvement.
+- The learned share applies to newly downloaded videos. Existing videos' tags don't change on retrain or on a full rescore; learning will reach them through reviewed proposals in Review Studio (5.0.0).
+- **Bulk decisions count as** sets the weight of a batch decision against a one-by-one decision, 0.5–0.67 (default 0.6). It takes effect at the next retrain.
+
+Retraining and bulk-weight changes are audit-logged.
+
 ### Scoring
 
-The full rescore (with a time estimate measured from your last rescore) and the NudeNet confidence threshold (default 0.5, range 0.1–0.95; detections below it are stored as `null`). This replaces the separate Scoring screen.
+The full rescore (with a time estimate measured from your last rescore; it also stores raw scores, and uses prompt scores only) and the NudeNet confidence threshold (default 0.5, range 0.1–0.95; detections below it are stored as `null`). This replaces the separate Scoring screen.
 
 ### Suggestions
 

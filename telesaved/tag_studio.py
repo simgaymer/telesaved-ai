@@ -236,6 +236,71 @@ def tags_after_threshold(current, tag, gains):
     return remaining or ["Clip"]
 
 
+# ── Phase 3: scores from raw scores (CAP-4, CAP-5) ────────────────────────────
+
+def clamp_score(value):
+    return min(max(float(value), 0.0), SCORE_MAX)
+
+
+def blended_score(raw, weight, bias=0.0, learned=None):
+    """A tag's final score: the prompt score, blended with the learned score when there is one.
+
+    fused_tag and the weight re-apply both use this, so a re-apply at the same weight reproduces
+    the stored score exactly. learned is (learned_score, share) or None.
+    """
+    prompt = clamp_score(float(raw) * float(weight) + float(bias))
+    if not learned:
+        return prompt
+    learned_score, share = float(learned[0]), float(learned[1])
+    if share <= 0:
+        return prompt
+    return clamp_score((1.0 - share) * prompt + share * learned_score)
+
+
+def score_from_entry(entry, tag, weight):
+    """A tag's score recomputed from a stored raw entry at `weight`, or None if the entry has no
+    raw score for the tag. Uses the bias and learned part stored with the entry, so only the
+    weight changes."""
+    raw = (entry or {}).get("raw") or {}
+    if tag not in raw:
+        return None
+    bias = ((entry.get("bias") or {}).get(tag)) or 0.0
+    learned = (entry.get("learned") or {}).get(tag)
+    return blended_score(raw[tag], weight, bias, learned)
+
+
+def prompt_score_from_entry(entry, tag, weight):
+    """The prompt-only score (no learned share) from a stored raw entry, or None."""
+    raw = (entry or {}).get("raw") or {}
+    if tag not in raw:
+        return None
+    return blended_score(raw[tag], weight, ((entry.get("bias") or {}).get(tag)) or 0.0)
+
+
+def weight_rescored(tag, weight, paths, *, raw_entries):
+    """{path: new score} for every video whose raw entry scores the tag. The rest need a rescore."""
+    out = {}
+    for path in paths:
+        value = score_from_entry(raw_entries.get(path), tag, weight)
+        if value is not None:
+            out[path] = value
+    return out
+
+
+def weight_changes(tag, weight, threshold, paths, *, ai_tags, overrides, raw_entries):
+    """What setting `weight` would change, re-applied instantly from stored raw scores.
+
+    Same planning as threshold_changes, over the recomputed scores. instant: videos re-scored from
+    raw scores. needs_rescore: videos without a raw score for the tag (processed before raw scores
+    were stored), which only a full rescore can update."""
+    rescored = weight_rescored(tag, weight, paths, raw_entries=raw_entries)
+    plan = threshold_changes(tag, threshold, list(rescored), ai_tags=ai_tags, overrides=overrides,
+                             scores={p: {tag: v} for p, v in rescored.items()})
+    plan.update({"weight": float(weight), "scores": rescored, "instant": len(rescored),
+                 "needs_rescore": len(paths) - len(rescored)})
+    return plan
+
+
 # ── Phase 2: prompts (CAP-15) ─────────────────────────────────────────────────
 
 def clean_prompts(phrases):
