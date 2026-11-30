@@ -29,6 +29,7 @@ Completed bundle roadmap:
 | 4.5.17 | Video page tabs fixed (tag confidences, transcripts, scenes), release packages |
 | 4.5.18 | Faster package upgrades (unchanged Python venv is reused) |
 | 4.5.19 | AI Tag Studio, phase 1 (see the AI; Review Studio records training labels) |
+| 4.5.20 | AI Tag Studio, phase 2 (tune thresholds, weights and prompts) |
 
 Recommended next priorities:
 

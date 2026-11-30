@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — AI Tag Studio, phase 2 (tune thresholds, weights and prompts)
+## 4.5.20 — AI Tag Studio, phase 2 (tune thresholds, weights and prompts)
 
 - **Threshold preview and apply** (CAP-3). Click a tag in AI Tag Studio and drag its threshold over the confidence histogram to see "+N gain, −M lose", with the videos nearest the line. **Apply to library** re-tags every video from its stored score in seconds: no frames are re-read, and videos whose tags a person set never change. Gained tags get `ai_inferred` label rows.
   - `POST /api/admin/tag-studio/tags/{tag}/threshold/preview` and `POST /api/admin/tag-studio/tags/{tag}/threshold`. Both plan with the same function, so the preview counts are the applied changes. The apply is refused (409) while a rescore runs and is audit-logged.
