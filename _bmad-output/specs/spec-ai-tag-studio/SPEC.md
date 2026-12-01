@@ -1,5 +1,6 @@
 ---
 id: SPEC-ai-tag-studio
+final_release: 5.0.0
 companions:
   - brownfield.md
   - learning-model.md
@@ -90,6 +91,10 @@ Tagging is the core of TeleSaved-AI, but the Tag Management page can't show or s
   - opens AI Tag Studio and sees per-tag counts and confidence;
   - drags one threshold, sees "+N gain, −M lose", applies it, and watches the library re-tag in seconds with every manual override untouched.
 - After a batch of synthetic user edits, retraining fills Review Studio with grouped proposals. Approving and rejecting them changes that tag's held-out agreement at the next retrain.
+
+## Release
+
+The spec is complete when version **5.0.0** ships. That release carries Phase 4 and every capability above. Phases 1–3 ship as 4.x releases first. `phases.md` maps each phase to its release.
 
 ## Assumptions
 

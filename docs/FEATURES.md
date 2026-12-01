@@ -54,7 +54,7 @@
 - Dashboard: stats, storage bar, by-source breakdown.
 - Sources: Telegram source management with per-source pipeline settings.
 - Review Studio: single-item sequential review with accept/skip and inline tag suggestion.
-- AI Tag Studio (Tag Management): per-tag counts and confidence, threshold preview and apply, weights, editable prompts, full rescore with an estimate, vocabulary management, suggestion queue, display mappings editor, legacy label preparation.
+- AI Tag Studio (Tag Management): per-tag counts and confidence, threshold preview and apply, weights re-applied instantly from stored raw scores, editable prompts, a learned per-tag model trained on people's decisions with held-out agreement, full rescore with an estimate, vocabulary management, suggestion queue, display mappings editor, legacy label preparation.
 - Users & Groups: local user management, RBAC, LDAP backend.
 - System: runtime settings editor.
 - Logs: service logs and feedback viewer.

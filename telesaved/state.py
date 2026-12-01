@@ -39,6 +39,8 @@ tags: dict = {}
 scores_store: dict = {}
 embeddings_store: dict = {}
 metadata_store: dict = {}
+# {path: {"raw": {tag: x}, "bias": {tag: b}, "learned": {tag: [score, share]}, "model_version": n}}
+raw_scores_store: dict = {}
 state_ids: set = set()
 state_hashes: set = set()
 
@@ -175,6 +177,28 @@ def init_sqlite_db():
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at)"
+            )
+            # AI Tag Studio phase 3: raw per-tag scores of newly processed videos (instant weight
+            # re-apply) and the per-tag learned models. Own tables, written per video, so the full
+            # videos-table rewrite in persist_state_to_sqlite never touches them.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS video_raw_scores (
+                    path       TEXT PRIMARY KEY,
+                    entry_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS learned_tag_models (
+                    tag        TEXT PRIMARY KEY,
+                    version    INTEGER NOT NULL,
+                    model_json TEXT NOT NULL,
+                    trained_at TEXT NOT NULL
+                )
+                """
             )
             conn.execute(
                 "INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)",
@@ -437,6 +461,99 @@ def migrate_legacy_tag_labels(rel_path, label_source="ai_inferred", tag_map=None
     return len(new_rows)
 
 
+# ── Raw scores and learned models (AI Tag Studio phase 3) ─────────────────────
+
+def load_raw_scores():
+    out = {}
+    try:
+        with sqlite_connect() as conn:
+            for row in conn.execute("SELECT path, entry_json FROM video_raw_scores"):
+                entry = sqlite_json_load(row["entry_json"], None)
+                if isinstance(entry, dict):
+                    out[row["path"]] = entry
+    except Exception:
+        logger.warning("Could not load raw scores", exc_info=True)
+    return out
+
+
+def save_raw_scores(rel_path, entry):
+    """Store a video's raw score entry, in memory and in SQLite."""
+    rel_path = str(rel_path)
+    raw_scores_store[rel_path] = entry
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO video_raw_scores(path, entry_json, updated_at) VALUES (?, ?, ?)",
+                (rel_path, json.dumps(entry), _cfg["now_stamp"]()),
+            )
+            conn.commit()
+
+
+def delete_raw_scores(rel_path):
+    rel_path = str(rel_path)
+    raw_scores_store.pop(rel_path, None)
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            conn.execute("DELETE FROM video_raw_scores WHERE path = ?", (rel_path,))
+            conn.commit()
+
+
+def rename_raw_scores(old_path, new_path):
+    old_path, new_path = str(old_path), str(new_path)
+    entry = raw_scores_store.pop(old_path, None)
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            conn.execute("DELETE FROM video_raw_scores WHERE path = ?", (old_path,))
+            if entry is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO video_raw_scores(path, entry_json, updated_at) VALUES (?, ?, ?)",
+                    (new_path, json.dumps(entry), _cfg["now_stamp"]()),
+                )
+            conn.commit()
+    if entry is not None:
+        raw_scores_store[new_path] = entry
+
+
+def update_raw_scores_bulk(entries):
+    """Write several raw entries in one transaction (weight re-apply)."""
+    ts = _cfg["now_stamp"]()
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO video_raw_scores(path, entry_json, updated_at) VALUES (?, ?, ?)",
+                [(str(p), json.dumps(e), ts) for p, e in entries.items()],
+            )
+            conn.commit()
+    raw_scores_store.update(entries)
+
+
+def load_learned_models():
+    """{tag: model dict} from the last retrain."""
+    out = {}
+    try:
+        with sqlite_connect() as conn:
+            for row in conn.execute("SELECT tag, model_json FROM learned_tag_models"):
+                model = sqlite_json_load(row["model_json"], None)
+                if isinstance(model, dict):
+                    out[row["tag"]] = model
+    except Exception:
+        logger.warning("Could not load learned tag models", exc_info=True)
+    return out
+
+
+def replace_learned_models(models, version, trained_at):
+    """Replace every stored model with this retrain's models, in one transaction."""
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            conn.execute("BEGIN")
+            conn.execute("DELETE FROM learned_tag_models")
+            conn.executemany(
+                "INSERT INTO learned_tag_models(tag, version, model_json, trained_at) VALUES (?, ?, ?, ?)",
+                [(str(tag), int(version), json.dumps(model), str(trained_at)) for tag, model in models.items()],
+            )
+            conn.commit()
+
+
 def write_legacy_state_snapshot(ids, hashes, tag_map, score_map, embedding_map, metadata_map):
     """Write a JSON snapshot for backups, diagnostics, and rollback tools."""
     _cfg["save_json"](
@@ -651,3 +768,6 @@ def _populate_globals(loaded: dict):
     embeddings_store.update(loaded.get("embeddings", {}))
     metadata_store.clear()
     metadata_store.update(loaded.get("metadata", {}))
+    # Raw scores aren't part of the state dict; they come straight from their table.
+    raw_scores_store.clear()
+    raw_scores_store.update(load_raw_scores())

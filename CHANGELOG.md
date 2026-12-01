@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — AI Tag Studio, phase 3 (raw scores and a learned model per tag)
+
+- **Spec:** the AI Tag Studio spec now ends at version **5.0.0**, which ships Phase 4 (proposals in Review Studio). Phase 3 is planned as 4.6.0. See `_bmad-output/specs/spec-ai-tag-studio/phases.md`.
+- **Raw scores** (CAP-4). Every newly processed video stores its raw per-tag scores, with the feedback bias and learned part used at the time, in a new `video_raw_scores` table. Trash, restore, rename and backups carry them.
+- **Weights apply instantly** (CAP-4). Changing a tag's weight now previews "+N gain, −M lose" and re-scores every video with raw scores in seconds, without reading frames. Videos processed before 4.6.0 are counted separately and still need a full rescore, with its estimate. Person-set tags never change. Going back to the old weight gives back the exact scores.
+  - `POST /api/admin/tag-studio/tags/{tag}/weight/preview`. `POST …/weight` now applies, is refused (409) while a rescore runs, and is audit-logged with its counts.
+- **A learned model per tag** (CAP-5). **Retrain now** on the new Learning tab trains a small NumPy model per AI-scored tag from people's decisions: one-by-one at full weight, bulk at the configured bulk weight (default 0.6). The AI's own `ai_inferred` labels are never used.
+  - A tag needs 20 "has it" and 20 "doesn't" decisions. One decision in five is held out, and the model gets a share of the score (up to 80 %) only when it beats the prompts on those.
+  - The learned share applies to newly downloaded videos only. Retraining and full rescores never change existing videos' tags; that is left to reviewed proposals in 5.0.0.
+  - Models are stored in a new `learned_tag_models` table and versioned per retrain.
+  - `GET /api/admin/tag-studio/learning`, `GET /api/admin/tag-studio/tags/{tag}/learning`, `POST /api/admin/tag-studio/learning/retrain`, `POST /api/admin/tag-studio/learning/settings` (bulk weight, 0.5–0.67). Retrains and setting changes are audit-logged.
+- **Learning stats** (CAP-6). Each tag shows what it learned from (one-by-one and bulk, with the bulk weight), held-out agreement with prompts alone and with learning, and its share. The tag table shows a "% learned" chip.
+- Docs: Administration (Learning, Weight), Configuration (`learning` settings, new tables), Features and the smoke test.
+
 ## 4.5.20 — AI Tag Studio, phase 2 (tune thresholds, weights and prompts)
 
 - **Threshold preview and apply** (CAP-3). Click a tag in AI Tag Studio and drag its threshold over the confidence histogram to see "+N gain, −M lose", with the videos nearest the line. **Apply to library** re-tags every video from its stored score in seconds: no frames are re-read, and videos whose tags a person set never change. Gained tags get `ai_inferred` label rows.
