@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — AI Tag Studio, phase 3 (raw scores and a learned model per tag)
+## 4.6.0 — AI Tag Studio, phase 3 (raw scores and a learned model per tag)
 
 - **Spec:** the AI Tag Studio spec now ends at version **5.0.0**, which ships Phase 4 (proposals in Review Studio). Phase 3 is planned as 4.6.0. See `_bmad-output/specs/spec-ai-tag-studio/phases.md`.
 - **Raw scores** (CAP-4). Every newly processed video stores its raw per-tag scores, with the feedback bias and learned part used at the time, in a new `video_raw_scores` table. Trash, restore, rename and backups carry them.

@@ -30,6 +30,7 @@ Completed bundle roadmap:
 | 4.5.18 | Faster package upgrades (unchanged Python venv is reused) |
 | 4.5.19 | AI Tag Studio, phase 1 (see the AI; Review Studio records training labels) |
 | 4.5.20 | AI Tag Studio, phase 2 (tune thresholds, weights and prompts) |
+| 4.6.0 | AI Tag Studio, phase 3 (raw scores, instant weights, a learned model per tag) |
 
 Recommended next priorities:
 
