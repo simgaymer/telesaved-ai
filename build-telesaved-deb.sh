@@ -561,9 +561,47 @@ TELESAVED_FORCE_RUNTIME_REINSTALL=1 /usr/lib/telesaved/install-runtime.sh
 printf '\nTeleSaved dependencies were rebuilt successfully.\n'
 REPAIR_HELPER
 
+    cat > "$package_root/usr/local/sbin/telesaved-migrate" <<'MIGRATE_HELPER'
+#!/usr/bin/env bash
+# Move a TeleSaved library, with its files and data, to a new server.
+#   sudo telesaved-migrate check [--out FOLDER]
+#   sudo telesaved-migrate export FOLDER            (on the old server)
+#   sudo telesaved-migrate verify FOLDER            (on the new server, after copying FOLDER)
+#   sudo telesaved-migrate import FOLDER [--map-user OLD=NEW ...] [--skip-users] [--move]
+# export and import stop the service while they run and start it again afterwards.
+set -Eeuo pipefail
+
+APP_DIR="/opt/telesaved"
+PYTHON="$APP_DIR/venv/bin/python"
+SERVICE="telesaved.service"
+
+[[ ${EUID:-$(id -u)} -eq 0 ]] || {
+    printf 'Run this command as root: sudo telesaved-migrate %s\n' "$*" >&2
+    exit 1
+}
+[[ -x "$PYTHON" ]] || {
+    printf 'TeleSaved virtual environment is missing. Run: sudo telesaved-repair-dependencies\n' >&2
+    exit 1
+}
+
+case "${1:-}" in
+    export|import)
+        systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+        restart_service() {
+            systemctl start "$SERVICE" >/dev/null 2>&1 || true
+        }
+        trap restart_service EXIT
+        ;;
+esac
+
+cd "$APP_DIR"
+"$PYTHON" -m telesaved.migration --app-dir "$APP_DIR" "$@"
+MIGRATE_HELPER
+
     chmod 0755 \
         "$package_root/usr/local/sbin/telesaved-telegram-login" \
-        "$package_root/usr/local/sbin/telesaved-repair-dependencies"
+        "$package_root/usr/local/sbin/telesaved-repair-dependencies" \
+        "$package_root/usr/local/sbin/telesaved-migrate"
 }
 
 write_maintainer_scripts() {
@@ -616,6 +654,7 @@ POSTINST_BODY
 printf 'Web interface: http://SERVER-IP:8080\n'
 printf 'Telegram login: sudo telesaved-telegram-login\n'
 printf 'Dependency repair: sudo telesaved-repair-dependencies\n'
+printf 'Move to a new server: sudo telesaved-migrate check\n'
 POSTINST_TAIL
 
     cat > "$package_root/DEBIAN/prerm" <<'PRERM'
@@ -691,7 +730,8 @@ telesaved-ai (${PACKAGE_VERSION}) unstable; urgency=medium
     aiohttp, LDAP and PyJWT (OIDC).
   * Keep the web interface running when Telegram credentials exist but the
     Telethon session has not yet been authorized.
-  * Provide telesaved-telegram-login and telesaved-repair-dependencies.
+  * Provide telesaved-telegram-login, telesaved-repair-dependencies and
+    telesaved-migrate (move a library and its data to a new server).
   * Pin NumPy below 2.5 for Numba 0.66 / Whisper compatibility, and
     setuptools below 81 for OpenAI CLIP's legacy setup.py.
 
@@ -718,6 +758,7 @@ Useful commands:
   journalctl -u telesaved.service -n 100 --no-pager
   sudo telesaved-telegram-login
   sudo telesaved-repair-dependencies
+  sudo telesaved-migrate check      (then export / verify / import)
 
 Application-generated configuration, Telegram session files, databases, and
 media metadata are intentionally not included in the package build.
@@ -736,7 +777,8 @@ normalize_permissions() {
         "$package_root/DEBIAN/postrm" \
         "$package_root/usr/lib/telesaved/install-runtime.sh" \
         "$package_root/usr/local/sbin/telesaved-telegram-login" \
-        "$package_root/usr/local/sbin/telesaved-repair-dependencies"
+        "$package_root/usr/local/sbin/telesaved-repair-dependencies" \
+        "$package_root/usr/local/sbin/telesaved-migrate"
 
     # Preserve executable bits on any application scripts from the source tree.
     while IFS= read -r -d '' script; do
@@ -755,6 +797,7 @@ validate_package_tree() {
     bash -n "$package_root/usr/lib/telesaved/install-runtime.sh"
     bash -n "$package_root/usr/local/sbin/telesaved-telegram-login"
     bash -n "$package_root/usr/local/sbin/telesaved-repair-dependencies"
+    bash -n "$package_root/usr/local/sbin/telesaved-migrate"
     python_syntax_check "$package_root/opt/telesaved/app.py"
 
     # Belt and braces behind the PACKAGED_PATHS allowlist: no live-install data at any depth.
@@ -796,6 +839,7 @@ validate_built_package() {
     done
     grep -q './lib/systemd/system/telesaved.service' "$contents_file" || die "Built package is missing the service unit."
     grep -q './usr/local/sbin/telesaved-telegram-login' "$contents_file" || die "Built package is missing the Telegram helper."
+    grep -q './usr/local/sbin/telesaved-migrate' "$contents_file" || die "Built package is missing the migration helper."
     grep -q './usr/lib/telesaved/install-runtime.sh' "$contents_file" || die "Built package is missing the runtime installer."
 
     ok "Debian package contents validated."
