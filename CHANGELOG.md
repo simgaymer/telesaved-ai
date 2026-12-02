@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fix: NudeNet signals and detected audio language were lost on every save.** `save_state()` deleted and re-inserted the whole `videos` table without the `ai_signals` and `audio_language` columns, so both reset to empty. It now upserts only the columns it owns and deletes only videos that left the library. NudeNet signals for a newly downloaded video, classified before its row existed, are now kept until the first save. Values already lost are not restored: a full rescore brings back `ai_signals`, and re-transcription brings back `audio_language`.
+
 ## 4.6.0 — AI Tag Studio, phase 3 (raw scores and a learned model per tag)
 
 - **Spec:** the AI Tag Studio spec now ends at version **5.0.0**, which ships Phase 4 (proposals in Review Studio). Phase 3 is planned as 4.6.0. See `_bmad-output/specs/spec-ai-tag-studio/phases.md`.

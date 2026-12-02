@@ -179,8 +179,8 @@ def init_sqlite_db():
                 "CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at)"
             )
             # AI Tag Studio phase 3: raw per-tag scores of newly processed videos (instant weight
-            # re-apply) and the per-tag learned models. Own tables, written per video, so the full
-            # videos-table rewrite in persist_state_to_sqlite never touches them.
+            # re-apply) and the per-tag learned models. Own tables, written per video, so the
+            # videos-table upsert in persist_state_to_sqlite never touches them.
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS video_raw_scores (
@@ -273,14 +273,24 @@ def load_state_from_sqlite(default_state=None):
 
 
 def persist_state_to_sqlite(ids, hashes, tag_map, score_map, embedding_map, metadata_map):
-    """Persist the in-memory library index to SQLite transactionally."""
+    """Persist the in-memory library index to SQLite transactionally.
+
+    The videos table is upserted, not rewritten: only the six columns owned by the
+    in-memory maps are set, so per-row columns written elsewhere (ai_signals,
+    audio_language) survive. Rows whose path is no longer in tag_map are deleted.
+    """
     updated_at = _cfg["now_stamp"]()
     with sqlite_lock:
         with sqlite_connect() as conn:
             conn.execute("BEGIN")
             conn.execute("DELETE FROM message_ids")
             conn.execute("DELETE FROM content_hashes")
-            conn.execute("DELETE FROM videos")
+            keep = set(tag_map.keys())
+            stale = [
+                (row["path"],) for row in conn.execute("SELECT path FROM videos")
+                if row["path"] not in keep
+            ]
+            conn.executemany("DELETE FROM videos WHERE path = ?", stale)
             conn.executemany(
                 "INSERT OR REPLACE INTO message_ids(message_id, value_json) VALUES (?, ?)",
                 [(str(item), json.dumps(item)) for item in ids],
@@ -299,18 +309,31 @@ def persist_state_to_sqlite(ids, hashes, tag_map, score_map, embedding_map, meta
                     json.dumps(metadata_map.get(path, {})),
                     updated_at,
                 ))
+            # Not INSERT OR REPLACE: REPLACE deletes the old row, so unlisted columns reset to NULL.
             conn.executemany(
                 """
-                INSERT OR REPLACE INTO videos(path, tags_json, scores_json, embedding_json, metadata_json,
-                updated_at)
+                INSERT INTO videos(path, tags_json, scores_json, embedding_json, metadata_json, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET
+                    tags_json = excluded.tags_json,
+                    scores_json = excluded.scores_json,
+                    embedding_json = excluded.embedding_json,
+                    metadata_json = excluded.metadata_json,
+                    updated_at = excluded.updated_at
                 """,
                 rows,
             )
+            # Per-row values saved before the video's row existed (see _save_row_column).
+            flushed = [p for p in _pending_row_columns if p in keep]
+            for path in flushed:
+                for column, value in _pending_row_columns[path].items():
+                    conn.execute(f"UPDATE videos SET {column} = ? WHERE path = ?", (value, path))
             conn.execute("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)", ("updated_at",
             updated_at))
             conn.execute("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)", ("backend", "sqlite"))
             conn.commit()
+        for path in flushed:
+            _pending_row_columns.pop(path, None)
 
 
 def save_state():
@@ -319,23 +342,59 @@ def save_state():
     write_legacy_state_snapshot(state_ids, state_hashes, tags, scores_store, embeddings_store, metadata_store)
 
 
+# {path: {column: value}} for per-row columns saved before the video's row existed.
+# fused_tag() runs NudeNet (save_ai_signals) before a new video is added to `tags`
+# and saved, so the UPDATE would match nothing. The value waits here and is written
+# by the first persist_state_to_sqlite that includes the path. In memory only: a
+# restart before that save loses it, the same as the rest of the unsaved video.
+# Guarded by sqlite_lock.
+_pending_row_columns: dict = {}
+_ROW_COLUMNS = ("ai_signals", "audio_language")
+
+
+def _save_row_column(rel_path, column, value):
+    """Set one per-row column, or hold it until the row exists."""
+    if column not in _ROW_COLUMNS:
+        raise ValueError(f"not a per-row column: {column}")
+    path = str(rel_path)
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            cur = conn.execute(f"UPDATE videos SET {column} = ? WHERE path = ?", (value, path))
+            conn.commit()
+        if cur.rowcount:
+            pending = _pending_row_columns.get(path)
+            if pending:
+                pending.pop(column, None)
+                if not pending:
+                    _pending_row_columns.pop(path, None)
+        else:
+            _pending_row_columns.setdefault(path, {})[column] = value
+
+
+def _pending_row_value(rel_path, column):
+    """(found, value) for a value still waiting for its row."""
+    with sqlite_lock:
+        pending = _pending_row_columns.get(str(rel_path)) or {}
+        if column in pending:
+            return True, pending[column]
+    return False, None
+
+
 def save_ai_signals(rel_path, signals):
     """Write the ai_signals JSON for a single video row.
-    Called by the pipeline after NudeNet classification.
+    Called by the pipeline after NudeNet classification, which for a new video is
+    before its row exists; see _pending_row_columns.
     signals is a dict or None; None clears the column.
     """
     value = json.dumps(signals) if signals is not None else None
-    with sqlite_lock:
-        with sqlite_connect() as conn:
-            conn.execute(
-                "UPDATE videos SET ai_signals = ? WHERE path = ?",
-                (value, str(rel_path)),
-            )
-            conn.commit()
+    _save_row_column(rel_path, "ai_signals", value)
 
 
 def get_ai_signals(rel_path):
     """Return the ai_signals dict for a video, or None if not yet classified."""
+    found, value = _pending_row_value(rel_path, "ai_signals")
+    if found:
+        return json.loads(value) if value else None
     try:
         with sqlite_connect() as conn:
             row = conn.execute("SELECT ai_signals FROM videos WHERE path = ?", (str(rel_path),)).fetchone()
@@ -351,17 +410,14 @@ def save_audio_language(rel_path, language):
     Called after Whisper transcription. Empty string clears the column to NULL.
     """
     value = str(language).strip() or None
-    with sqlite_lock:
-        with sqlite_connect() as conn:
-            conn.execute(
-                "UPDATE videos SET audio_language = ? WHERE path = ?",
-                (value, str(rel_path)),
-            )
-            conn.commit()
+    _save_row_column(rel_path, "audio_language", value)
 
 
 def get_audio_language(rel_path):
     """Return the stored audio_language code for a video, or None."""
+    found, value = _pending_row_value(rel_path, "audio_language")
+    if found:
+        return value
     try:
         with sqlite_connect() as conn:
             row = conn.execute(
