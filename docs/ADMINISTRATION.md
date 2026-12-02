@@ -171,3 +171,78 @@ sudo systemctl start telesaved
 ```
 
 If recovery fails, restore from your last backup. Transcripts, tags, ratings, and watch-later history since the last backup will be lost; media files are unaffected.
+
+## Moving to a new server
+
+`telesaved-migrate` moves a whole library: the videos **and** everything TeleSaved knows about them. That covers metadata, tags, scores, embeddings, transcripts, people's tag decisions, raw scores, learned models, tag weights, thresholds and prompts, manual overrides, Trash, suggestions and the audit log. It also moves thumbnails, previews, scene images, audio, frames and Telegram metadata sidecars. Every file is copied with a SHA-256 checksum. Videos keep their library paths, so each file lands next to its data on the new server.
+
+Both servers must run a TeleSaved version that includes `telesaved-migrate`. Upgrade the old server first if needed.
+
+### 1. Check the old server
+
+```bash
+sudo telesaved-migrate check --out /mnt/transfer/telesaved-bundle
+```
+
+The check lists the videos, transcripts, decisions, models, trash items and users that will move. It also reports anything that would block the move or lose data:
+
+- **Videos indexed by an absolute path** (blocking): these can't be placed on another server. Export with `--skip-absolute` to leave them out; the manifest lists them.
+- **Missing files** (warning): their data moves, but the videos stay missing.
+- **Unknown Telegram account** (warning): start TeleSaved once with Telegram connected, so it records which account it uses. Then the new server can tell whether it's the same account.
+- **Space** (blocking): the bundle folder needs room for the whole library. Write it straight to the transfer disk or a mount of the new server.
+
+### 2. Export
+
+```bash
+sudo telesaved-migrate export /mnt/transfer/telesaved-bundle
+```
+
+TeleSaved stops while the export runs and starts again afterwards. Anything downloaded after the export isn't in the bundle, so pause downloads before exporting if you'll keep the old server running. If the export is interrupted, run the same command again: it carries on and checks the files it already copied.
+
+The bundle holds your users' password hashes, so keep it private. Its folder is created readable by root only.
+
+### 3. Copy and verify
+
+Copy the whole bundle folder to the new server, for example with `rsync -a`. Then, on the new server:
+
+```bash
+sudo telesaved-migrate verify /srv/transfer/telesaved-bundle
+```
+
+Every file's size and checksum is checked. `--quick` checks only that the files are there and the right size.
+
+### 4. Import on the new server
+
+Install TeleSaved and complete the setup page first. The new server's own settings decide where things go: the download directory, data folder and Telegram credentials. The new library must be empty.
+
+```bash
+sudo telesaved-migrate import /srv/transfer/telesaved-bundle --map-user jamie=jvillegas
+```
+
+- Files are placed and checked against their checksums before any data changes. A missing file, a corrupt file, or a different file already at the same path stops the import, and the new server is left as it was.
+- `--move` moves files out of the bundle instead of copying them, which saves space when the bundle is on the same disk.
+- Before the data goes in, the new server's previous data is backed up to `{base_path}/backups/` (it appears on the Backups page) and its `auth.json` to `{base_path}/backups/auth-pre-migration-*.json`.
+- A report is written to `{base_path}/migration-import-*.json`.
+- TeleSaved starts again when the import finishes.
+
+### Different usernames
+
+TeleSaved accounts and their source access move with the library:
+
+- `--map-user OLD=NEW` (repeatable) gives the old user's source access to `NEW`. If `NEW` already exists on the new server, its access is added to theirs. Pending tag suggestions are renamed to match.
+- A user who isn't mapped and doesn't exist on the new server is created from the bundle with the same groups, source access and password (LDAP and SSO users sign in through the directory as before). `--skip-users` creates no accounts; skipped users are listed so you can map them.
+- Users already on the new server, including its admin, keep their accounts. Custom groups are added if missing.
+- LDAP, SSO and other sign-in settings stay with each server and are never copied.
+- The audit log keeps its original names, and the import adds a `migration.import` entry with the user map.
+
+### A different Telegram account
+
+The Telegram session isn't migrated. Sign the new server in with `sudo telesaved-telegram-login`, using the same account or a different one.
+
+Every Telegram item in the bundle records which account downloaded it. The first time the new server connects to Telegram, it compares accounts and adds a `migration.telegram_account` entry to the audit log:
+
+- **Same account:** nothing changes.
+- **Different account:** message ids from Saved Messages, private chats and basic groups only make sense to the account that downloaded them. The new server forgets these "already seen" ids, so it won't skip new messages that happen to share an id. Its content checksums still stop a video already in the library from downloading again. Channel and supergroup ids are the same for every account, so they stay. The Telegram metadata backfill also skips the other account's Saved Messages and private-chat items, so it doesn't attach unrelated messages to them.
+- **Unknown account** (the old server never recorded it): treated as different, which is the safe choice.
+
+The new server's own system user (`telesaved`) owns the imported files, so the old server's user and group ids don't matter.

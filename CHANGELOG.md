@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — Move a library to a new server
+
+- **`telesaved-migrate`** moves a library with its files and data together: `check`, `export`, `verify` and `import`. See Administration → Moving to a new server.
+  - **The bundle** is one folder. It holds the database (metadata, tags, scores, embeddings, transcripts, people's tag decisions, raw scores, learned models, suggestions, audit log), settings (weights, thresholds, prompts, sources, collections, rules), manual overrides, Trash and accounts. It also holds every video and derived file (thumbnails, previews, scenes, audio, frames, Telegram sidecars), each with a SHA-256 checksum.
+  - **Import** places and checks every file before changing any data. It stops on a missing, corrupt or conflicting file, and backs up the new server's previous data first. Files go under the new server's own download directory at their library paths and are owned by the `telesaved` user.
+  - **Different usernames:** `--map-user OLD=NEW` moves a person's source access and pending suggestions to their new name. Users missing on the new server are created from the bundle unless `--skip-users` is given. Sign-in settings (LDAP, SSO) stay with each server.
+  - **Different Telegram account:** Telegram items record the account that downloaded them. When the new server first connects, it compares accounts. On a different account it forgets the Saved Messages and private-chat "already seen" ids, which name other messages there, keeps channel ids, and stops the metadata backfill from fetching the wrong messages. Content checksums still prevent re-downloading videos already in the library.
+- TeleSaved now records which Telegram account it's signed in to, and stamps new downloads with it.
+- Package: new `telesaved-migrate` helper; `export` and `import` stop the service while they run.
+
 ## 4.6.0 — AI Tag Studio, phase 3 (raw scores and a learned model per tag)
 
 - **Spec:** the AI Tag Studio spec now ends at version **5.0.0**, which ships Phase 4 (proposals in Review Studio). Phase 3 is planned as 4.6.0. See `_bmad-output/specs/spec-ai-tag-studio/phases.md`.

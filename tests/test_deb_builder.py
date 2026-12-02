@@ -178,6 +178,21 @@ def test_start_client_still_points_at_the_login_helper():
     assert "async def start_client" in text and "telesaved-telegram-login" in text
 
 
+def test_migrate_helper_runs_the_migration_module_with_the_service_stopped():
+    text = _builder()
+    helper = _heredoc(text, "MIGRATE_HELPER")
+    assert '"$PYTHON" -m telesaved.migration --app-dir "$APP_DIR" "$@"' in helper
+    assert "export|import)" in helper and 'systemctl stop "$SERVICE"' in helper
+    assert "trap restart_service EXIT" in helper
+    # Shipped executable, syntax-checked and present in the built package.
+    for needle in ('"$package_root/usr/local/sbin/telesaved-migrate"',
+                   'bash -n "$package_root/usr/local/sbin/telesaved-migrate"',
+                   "./usr/local/sbin/telesaved-migrate"):
+        assert needle in text, needle
+    import telesaved.migration as mig
+    assert callable(mig.main)
+
+
 def test_upgrade_reuses_unchanged_venv_and_repair_forces_rebuild():
     text = _builder()
     installer = _heredoc(text, "RUNTIME_INSTALLER")
