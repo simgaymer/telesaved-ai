@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Fix: NudeNet signals and detected audio language were lost on every save.** `save_state()` deleted and re-inserted the whole `videos` table without the `ai_signals` and `audio_language` columns, so both reset to empty. It now upserts only the columns it owns and deletes only videos that left the library. NudeNet signals for a newly downloaded video, classified before its row existed, are now kept until the first save. Values already lost are not restored: a full rescore brings back `ai_signals`, and re-transcription brings back `audio_language`.
+- **Fix: NudeNet signals and detected audio language were lost on every save.** `save_state()` deleted and re-inserted the whole `videos` table without the `ai_signals` and `audio_language` columns, so both reset to empty. It now upserts only the columns it owns and deletes only videos that left the library. NudeNet signals for a newly downloaded video, classified before its row existed, are now kept until the first save. On the first start after upgrading, `audio_language` is restored once from the Whisper language still kept in each video's transcript metadata, so no re-transcription is needed. Lost `ai_signals` cannot be restored that way: run a full rescore to get them back.
 
 ## 4.6.0 — AI Tag Studio, phase 3 (raw scores and a learned model per tag)
 

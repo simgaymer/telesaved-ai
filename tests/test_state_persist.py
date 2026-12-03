@@ -99,6 +99,55 @@ def test_save_state_updates_owned_columns_and_deletes_removed_paths(state):
     assert _row(state, gone) is None
 
 
+def _insert_raw(st, rel_path, metadata, audio_language=None):
+    import json
+    with st.sqlite_connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO videos(path, metadata_json, updated_at, audio_language) VALUES (?, ?, ?, ?)",
+            (rel_path, json.dumps(metadata), "2026-01-01T00:00:00", audio_language),
+        )
+        conn.execute("DELETE FROM app_meta WHERE key = ?", (st.AUDIO_LANGUAGE_BACKFILL_KEY,))
+        conn.commit()
+
+
+def test_audio_language_backfilled_from_metadata_once(state):
+    lost = PREFIX + "bf-lost.mp4"
+    legacy = PREFIX + "bf-legacy.mp4"
+    kept = PREFIX + "bf-kept.mp4"
+    none = PREFIX + "bf-none.mp4"
+    _insert_raw(state, lost, {"audio": {"transcript_detected_language": " de "}})
+    _insert_raw(state, legacy, {"audio": {"transcript_language": "ja"}})
+    _insert_raw(state, kept, {"audio": {"transcript_detected_language": "de"}}, audio_language="en")
+    _insert_raw(state, none, {"audio": {"transcript_status": "no_audio"}})
+    for p in (lost, legacy, kept, none):
+        state.add_video(p)          # so the fixture's teardown save removes them
+
+    state.init_sqlite_db()
+
+    assert state.get_audio_language(lost) == "de"
+    assert state.get_audio_language(legacy) == "ja"
+    assert state.get_audio_language(kept) == "en"
+    assert state.get_audio_language(none) is None
+
+    # One time only: a later NULL is not refilled on the next start.
+    with state.sqlite_connect() as conn:
+        conn.execute("UPDATE videos SET audio_language = NULL WHERE path = ?", (lost,))
+        conn.commit()
+    state.init_sqlite_db()
+    assert state.get_audio_language(lost) is None
+
+
+def test_backfill_tolerates_bad_metadata(state):
+    bad = PREFIX + "bf-bad.mp4"
+    _insert_raw(state, bad, {"audio": "not-a-dict"})
+    with state.sqlite_connect() as conn:
+        conn.execute("UPDATE videos SET metadata_json = '{broken' WHERE path = ?", (bad,))
+        conn.commit()
+    state.add_video(bad)
+    state.init_sqlite_db()
+    assert state.get_audio_language(bad) is None
+
+
 def test_clearing_ai_signals_still_works(state):
     path = state.add_video(PREFIX + "clear.mp4")
     state.save_state()

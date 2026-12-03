@@ -204,7 +204,40 @@ def init_sqlite_db():
                 "INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)",
                 ("schema_version", str(SQLITE_SCHEMA_VERSION)),
             )
+            _backfill_audio_language_once(conn)
             conn.commit()
+
+
+AUDIO_LANGUAGE_BACKFILL_KEY = "audio_language_backfill_v1"
+
+
+def _backfill_audio_language_once(conn):
+    """Refill audio_language that save_state() wiped before the upsert fix.
+
+    Whisper's detected language is also kept in metadata_json (audio.transcript_detected_language,
+    or audio.transcript_language on older rows), which survived. Fills NULL rows only, once per
+    database, recorded in app_meta so a later NULL is never overwritten. Runs inside the caller's
+    transaction under sqlite_lock.
+    """
+    if conn.execute("SELECT 1 FROM app_meta WHERE key = ?", (AUDIO_LANGUAGE_BACKFILL_KEY,)).fetchone():
+        return 0
+    updates = []
+    for row in conn.execute("SELECT path, metadata_json FROM videos WHERE audio_language IS NULL"):
+        audio = sqlite_json_load(row["metadata_json"], {})
+        audio = audio.get("audio") if isinstance(audio, dict) else None
+        if not isinstance(audio, dict):
+            continue
+        lang = str(audio.get("transcript_detected_language") or audio.get("transcript_language") or "").strip()
+        if lang:
+            updates.append((lang, row["path"]))
+    conn.executemany("UPDATE videos SET audio_language = ? WHERE path = ?", updates)
+    conn.execute(
+        "INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)",
+        (AUDIO_LANGUAGE_BACKFILL_KEY, str(len(updates))),
+    )
+    if updates:
+        logger.info("DB migration: restored audio_language for %d videos from transcript metadata", len(updates))
+    return len(updates)
 
 
 def sqlite_state_has_data():
