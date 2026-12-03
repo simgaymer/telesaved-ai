@@ -240,6 +240,23 @@ def _backfill_audio_language_once(conn):
     return len(updates)
 
 
+def get_app_meta(key, default=""):
+    """Read one app_meta value (default when absent or unreadable)."""
+    try:
+        with sqlite_connect() as conn:
+            row = conn.execute("SELECT value FROM app_meta WHERE key=?", (str(key),)).fetchone()
+            return row["value"] if row else default
+    except Exception:
+        return default
+
+
+def set_app_meta(key, value):
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)", (str(key), str(value)))
+            conn.commit()
+
+
 def sqlite_state_has_data():
     try:
         with sqlite_connect() as conn:

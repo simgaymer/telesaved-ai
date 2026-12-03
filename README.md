@@ -27,6 +27,7 @@ Current source version: **4.6.0 — AI Tag Studio, phase 3 (raw scores and a lea
 - Local multi-user login, groups, RBAC, and source access control.
 - LDAP identity backend support.
 - Debian package build script and systemd deployment support (runs as dedicated non-root `telesaved` user).
+- Server migration (`sudo telesaved-migrate`): moves videos and all their data to a new server together, with checksums, username mapping and Telegram-account handling. See [Administration](docs/ADMINISTRATION.md#moving-to-a-new-server).
 
 ## Repository layout
 

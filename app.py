@@ -37,6 +37,7 @@ import telesaved.jobs as _jobs
 import telesaved.pipeline as _pipeline
 import telesaved.tag_studio as _tag_studio
 import telesaved.learning as _learning
+import telesaved.migration as _migration
 import telesaved.sources as _sources
 # ================= CONFIG =================
 APP_DIR = os.path.dirname(__file__)
@@ -2608,6 +2609,8 @@ def search(query, filter_tag=None, min_score=0.0, top_k=250):
 # ================= VIDEO SOURCE HELPERS / DOWNLOAD / INGEST =================
 # Implementation lives in telesaved/sources.py (AD-6, Tier 2).
 # _bind() is called after pipeline; _bind_client() is called in MAIN after TelegramClient is created.
+# The Telegram account this server is signed in to; set once Telegram connects.
+TELEGRAM_IDENTITY = {"account_id": ""}
 _sources._bind({
     "state_ids":                        state_ids,
     "state_hashes":                     state_hashes,
@@ -2653,6 +2656,7 @@ _sources._bind({
     "metadata_source_label":            metadata_source_label,
     "telegram_message_media_kind":      telegram_message_media_kind,
     "save_json":                        save_json,
+    "current_telegram_account_id":      lambda: TELEGRAM_IDENTITY.get("account_id", ""),
 })
 # sem alias — sources.py owns the semaphore; app.py aliases it so existing
 # callsites continue to work.
@@ -9176,6 +9180,38 @@ async def main():
         logger.warning("TeleSaved is running in first-run setup mode. Telegram sync is disabled until config.json is created and the service is restarted.")
         while True:
             await asyncio.sleep(3600)
+def reconcile_migrated_telegram_account(current_account):
+    """Record this server's Telegram account and, once after a migration import, adapt the library.
+
+    A library imported by telesaved-migrate remembers the account it was downloaded with. On a
+    different account, seen-message ids from Saved Messages, private chats and basic groups name
+    other messages, so they are dropped; channel ids stay. Content hashes still stop a video already
+    in the library from being downloaded again. Returns a summary, or None when nothing was pending.
+    """
+    current = str(current_account or "")
+    if not current:
+        return None
+    TELEGRAM_IDENTITY["account_id"] = current
+    _state.set_app_meta("telegram_account_id", current)
+    if _state.get_app_meta("migration_telegram_reconciled", "1") != "0":
+        return None
+    source = str(_state.get_app_meta("migration_source_telegram_account", "") or "")
+    same = bool(source) and source == current
+    dropped = []
+    if not same:
+        kept, dropped = _migration.split_message_ids(list(state_ids))
+        state_ids.clear()
+        state_ids.update(kept)
+        save_state()
+    _state.set_app_meta("migration_telegram_reconciled", "1")
+    detail = ("Same Telegram account as the migrated library" if same else
+              f"Different Telegram account from the migrated library; forgot {len(dropped)} "
+              "account-specific seen-message ids")
+    _state.append_audit_log("system", "migration.telegram_account", detail)
+    logger.warning("Migration: %s", detail)
+    return {"same_account": same, "dropped_message_ids": len(dropped)}
+
+
 async def start_client():
     global client
 
@@ -9199,6 +9235,11 @@ async def start_client():
         await main()
         return
 
+    try:
+        me = await client.get_me()
+        reconcile_migrated_telegram_account(getattr(me, "id", ""))
+    except Exception:
+        logger.exception("Could not record the Telegram account")
     await main()
 if __name__ == "__main__":
     try:

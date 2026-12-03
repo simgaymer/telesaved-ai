@@ -14,6 +14,8 @@ import logging
 import re
 from datetime import datetime
 
+from telesaved import migration as _migration
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -596,12 +598,22 @@ async def run_telegram_metadata_backfill_job(job_id, limit=500):
         finish_job(job_id, "failed", "Telegram is not configured")
         return
     candidates = []
+    current_account = _cfg.get("current_telegram_account_id", lambda: "")()
+    other_account = 0
     for path, meta in metadata_store.items():
         meta = meta or {}
         if isinstance(meta.get("telegram"), dict):
             continue
         if meta.get("message_id") and (meta.get("source_ref") or meta.get("message_key")):
+            # A migrated item from another account's Saved Messages or private chats would fetch
+            # an unrelated message with the same id; leave its metadata as it is.
+            if not _migration.item_fetchable_by_account(meta, current_account):
+                other_account += 1
+                continue
             candidates.append((path, meta))
+    if other_account:
+        logger.info("Telegram metadata backfill: skipped %s items downloaded by another Telegram account",
+                    other_account)
     if limit:
         candidates = candidates[: int(limit)]
     update_job(job_id, total=len(candidates), note="Backfilling Telegram metadata")
@@ -812,6 +824,8 @@ async def process_message(message, source_ref="me", source_title="Saved Messages
                     "source_destination_subdir": source_subdir,
                     "message_id": message.id,
                     "message_key": message_key,
+                    # Which account downloaded it, so a migrated library knows whose ids these are.
+                    "telegram_account_id": str(_cfg.get("current_telegram_account_id", lambda: "")() or ""),
                     "message_date": iso_or_blank(getattr(message, "date", None)),
                     "downloaded_at": datetime.now().isoformat(timespec="seconds"),
                     "original_filename": os.path.basename(file_path),
