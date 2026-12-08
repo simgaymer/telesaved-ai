@@ -20,7 +20,8 @@ leave it able to build a working package. In the same change:
   `test_version_strings_match_app_version` checks the first two.
 - **Release**: tag the merged version bump `vX.Y.Z` and publish a GitHub release. The
   `release-package.yml` workflow builds the `.deb` from that tag and attaches it; it fails if the
-  tag and `APP_VERSION` differ.
+  tag and `APP_VERSION` differ. The internal APT repository pulls the attached `.deb` and its
+  `.sha256` within 15 minutes (`contrib/apt-repo-sync/`), so keep both asset names unchanged.
 - **New command, service setting or install step**: change the builder's helper scripts, systemd
   unit and `install-runtime.sh`, not only `systemd/` or `scripts/`.
 
