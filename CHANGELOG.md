@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **`telesaved-migrate import --merge`** combines a bundle with a server that already has its own library. See Administration → Merging into a running server.
+  - Videos are matched by checksum. A video already on the server isn't copied again, but gains the incoming copy's missing metadata, transcript, embedding and people's tag decisions. An incoming video whose path is taken by a different video is renamed `name__imported-<checksum>.ext`, with its thumbnail, preview, scenes and Telegram sidecar. The receiving server's files are never overwritten.
+  - Settings, overrides, suggestions, Trash, checksums, accounts and the audit log are combined; where both servers set the same setting, the receiving server's value wins. Learned models stay the receiving server's until you retrain.
+  - Without `--merge` or `--replace`, an import into a non-empty library is refused.
+- **Choose which Telegram login to keep** with `--telegram keep` (default) or `--telegram incoming`. Export with `--include-telegram-session` to carry the old server's session and API credentials in the bundle. The receiving server's session and `config.json` are backed up before they're replaced, and "already seen" ids are pruned to match the login that's kept. Also works for an import into an empty server.
+
 ## 4.6.1 — Move a library to a new server
 
 - **Fix: NudeNet signals and detected audio language were lost on every save.** `save_state()` deleted and re-inserted the whole `videos` table without the `ai_signals` and `audio_language` columns, so both reset to empty. It now upserts only the columns it owns and deletes only videos that left the library. NudeNet signals for a newly downloaded video, classified before its row existed, are now kept until the first save. On the first start after upgrading, `audio_language` is restored once from the Whisper language still kept in each video's transcript metadata, so no re-transcription is needed. Lost `ai_signals` cannot be restored that way: run a full rescore to get them back.

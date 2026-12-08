@@ -160,6 +160,9 @@ class Server:
         self.state_file = os.path.join(self.base_path, "state.json")
         self.trash_index_file = os.path.join(self.base_path, "trash", "trash_index.json")
         self.backup_dir = os.path.join(self.base_path, "backups")
+        self.config_file = os.path.join(self.app_dir, "config.json")
+        # Telethon's SQLite session for TelegramClient(APP_DIR/telesaved_session).
+        self.session_file = os.path.join(self.app_dir, "telesaved_session.session")
 
     def settings(self):
         data = _read_json(self.settings_file, {})
@@ -436,9 +439,16 @@ def _sqlite_snapshot(src, dst):
 
 # ── Export ────────────────────────────────────────────────────────────────────────────────────
 
-def export_bundle(server, out_dir, *, skip_absolute=False, log=print):
-    """Write a self-contained migration bundle to out_dir. Run with the service stopped."""
+def export_bundle(server, out_dir, *, skip_absolute=False, include_telegram_session=False, log=print):
+    """Write a self-contained migration bundle to out_dir. Run with the service stopped.
+
+    include_telegram_session also bundles the Telegram login and API credentials, so the
+    receiving server can switch to this server's account (import --telegram incoming).
+    """
     report = check_server(server, out_dir)
+    if include_telegram_session and not os.path.isfile(server.session_file):
+        raise MigrationError(f"No Telegram session at {server.session_file}. Sign in with "
+                             "telesaved-telegram-login first, or export without --include-telegram-session.")
     blocking = [i for i in report["issues"] if i["level"] == "blocking"
                 and not (skip_absolute and i["code"] == "absolute_paths")]
     if blocking:
@@ -492,6 +502,16 @@ def export_bundle(server, out_dir, *, skip_absolute=False, log=print):
         "source_access": auth.get("source_access") or {"users": {}, "groups": {}},
     }
     _write_json(os.path.join(data_dir, "accounts.json"), accounts, private=True)
+    telegram_session = False
+    if include_telegram_session:
+        session_copy = os.path.join(data_dir, "telegram", "session.session")
+        _sqlite_snapshot(server.session_file, session_copy)
+        os.chmod(session_copy, 0o600)
+        cfg = _read_json(server.config_file, {}) or {}
+        _write_json(os.path.join(data_dir, "telegram", "credentials.json"),
+                    {"api_id": cfg.get("api_id"), "api_hash": cfg.get("api_hash"), "account_id": account},
+                    private=True)
+        telegram_session = True
 
     files = []
     videos = {}
@@ -534,6 +554,7 @@ def export_bundle(server, out_dir, *, skip_absolute=False, log=print):
             "download_dir": server.download_dir,
             "telegram_account_id": account,
             "telegram_account_source": report["telegram_account_source"],
+            "telegram_session_included": telegram_session,
         },
         "counts": {**report["counts"], "telegram_items_stamped": stamped},
         "bytes": sum(f["size"] for f in files),
@@ -557,6 +578,7 @@ def export_bundle(server, out_dir, *, skip_absolute=False, log=print):
         "skipped_unsafe": len(skipped),
         "changed_since_indexed": changed[:SAMPLE],
         "telegram_account_id": account,
+        "telegram_session_included": telegram_session,
         "users": manifest["users"],
     }
 
@@ -746,60 +768,47 @@ def _safety_backup(server, stamp):
     return {"backup": path, "auth_copy": auth_copy}
 
 
-def import_bundle(server, bundle, *, user_map=None, create_users=True, move=False, replace=False,
-                  owner=None, log=print):
-    """Place a bundle's files and data on this server. Run with the service stopped.
+TELEGRAM_CHOICES = ("keep", "incoming")
 
-    Files are placed and checked before any data changes, so a bad copy stops the import
-    with the target's database, settings and accounts untouched.
-    """
-    manifest = load_manifest(bundle)
-    bundle = os.path.abspath(bundle)
-    user_map = dict(user_map or {})
+
+def _bundle_has_session(bundle):
+    return os.path.isfile(os.path.join(bundle, "data", "telegram", "session.session"))
+
+
+def _check_import(server, bundle, manifest, user_map, telegram):
     schema = int(manifest.get("schema_version") or 0)
     if schema > SQLITE_SCHEMA_VERSION:
         raise MigrationError(f"The bundle's database is schema {schema}; this TeleSaved understands up to "
                              f"{SQLITE_SCHEMA_VERSION}. Upgrade TeleSaved here first.")
-    existing = _target_video_count(server)
-    if existing and not replace:
-        raise MigrationError(f"This server's library already has {existing} videos. Import into an empty "
-                             "library, or pass --replace to replace it (a backup is taken first).")
+    if telegram not in TELEGRAM_CHOICES:
+        raise MigrationError(f"--telegram must be one of: {', '.join(TELEGRAM_CHOICES)}")
+    if telegram == "incoming" and not _bundle_has_session(bundle):
+        raise MigrationError("--telegram incoming needs a bundle exported with --include-telegram-session.")
     accounts = _read_json(os.path.join(bundle, "data", "accounts.json"), {}) or {}
     unknown = sorted(set(user_map) - set((accounts.get("users") or {}).keys()))
     if unknown:
         raise MigrationError(f"--map-user names users that aren't in the bundle: {', '.join(unknown)}")
-    owner_ids = _resolve_owner(owner)
-    download_dir = server.download_dir
+    return accounts
 
-    placements = []
-    for entry in manifest.get("files") or []:
-        rel = entry["path"]
-        parts = rel.split("/")
-        if parts[0] == "library":
-            dst = os.path.join(download_dir, *parts[1:])
-            root = download_dir
-        else:
-            dst = os.path.join(server.base_path, *parts)
-            root = server.base_path
-        if not _within(dst, root):
-            raise MigrationError(f"Bundle path escapes the target folder: {rel!r}")
-        src = os.path.join(bundle, "media", *parts)
-        if not os.path.isfile(src):
-            raise MigrationError(f"The bundle is missing {rel}. Run verify, then copy the bundle again.")
-        placements.append((src, dst, root, entry))
 
-    conflicts = [entry["path"] for _src, dst, _root, entry in placements
-                 if os.path.exists(dst) and (not os.path.isfile(dst) or os.path.getsize(dst) != int(entry.get("size") or 0))]
-    if conflicts:
-        raise MigrationError(f"{len(conflicts)} files already exist on this server with different content, "
-                             f"for example {conflicts[0]}. Nothing was changed.")
-    needed = sum(int(entry.get("size") or 0) for src, dst, _root, entry in placements if not os.path.exists(dst))
-    if not move:
-        free = _free_space(download_dir)
-        if free is not None and free < needed:
-            raise MigrationError(f"The files need {format_bytes(needed)} but only {format_bytes(free)} is free.")
+def _target_for(server, rel):
+    """(absolute destination, root it must stay under) for a bundle media path."""
+    parts = rel.split("/")
+    if parts[0] == "library":
+        dst, root = os.path.join(server.download_dir, *parts[1:]), server.download_dir
+    else:
+        dst, root = os.path.join(server.base_path, *parts), server.base_path
+    if not _within(dst, root):
+        raise MigrationError(f"Bundle path escapes the target folder: {rel!r}")
+    return dst, root
 
-    log(f"Placing {len(placements)} files")
+
+def _place_files(placements, *, move, owner_ids, log):
+    """Copy (or move) bundle files into place, checking each against its manifest checksum.
+
+    placements: [(src, dst, root, entry)]. A dst that already exists must hold the same bytes.
+    Callers check sizes and space first, so a failure here is a corrupt bundle file.
+    """
     placed = 0
     for idx, (src, dst, root, entry) in enumerate(placements, start=1):
         expected = entry.get("sha256")
@@ -821,6 +830,91 @@ def import_bundle(server, bundle, *, user_map=None, create_users=True, move=Fals
         _chown(dst, owner_ids, stop_at=root)
         if idx % 200 == 0 or idx == len(placements):
             log(f"Files: {idx}/{len(placements)}")
+    return placed
+
+
+def _check_space(server, placements, move):
+    needed = sum(int(entry.get("size") or 0) for _src, dst, _root, entry in placements if not os.path.exists(dst))
+    if not move:
+        free = _free_space(server.download_dir)
+        if free is not None and free < needed:
+            raise MigrationError(f"The files need {format_bytes(needed)} but only {format_bytes(free)} is free.")
+
+
+def _install_telegram_session(server, bundle, stamp, owner_ids):
+    """Switch this server to the bundle's Telegram login and API credentials (old ones backed up)."""
+    os.makedirs(server.backup_dir, exist_ok=True)
+    backups = {}
+    if os.path.isfile(server.session_file):
+        backups["session"] = os.path.join(server.backup_dir, f"telegram-session-pre-migration-{stamp}.session")
+        shutil.copy2(server.session_file, backups["session"])
+        os.chmod(backups["session"], 0o600)
+    for suffix in ("-journal", "-wal", "-shm"):
+        if os.path.exists(server.session_file + suffix):
+            os.remove(server.session_file + suffix)
+    shutil.copy2(os.path.join(bundle, "data", "telegram", "session.session"), server.session_file)
+    os.chmod(server.session_file, 0o600)
+    creds = _read_json(os.path.join(bundle, "data", "telegram", "credentials.json"), {}) or {}
+    cfg = _read_json(server.config_file, {}) or {}
+    if os.path.isfile(server.config_file):
+        backups["config"] = os.path.join(server.backup_dir, f"config-pre-migration-{stamp}.json")
+        shutil.copy2(server.config_file, backups["config"])
+        os.chmod(backups["config"], 0o600)
+    if creds.get("api_id") and creds.get("api_hash"):
+        cfg["api_id"] = creds["api_id"]
+        cfg["api_hash"] = creds["api_hash"]
+        cfg.setdefault("base_path", server.base_path)
+        _write_json(server.config_file, cfg, private=True)
+    for path in (server.session_file, server.config_file):
+        if os.path.exists(path):
+            _chown(path, owner_ids, stop_at=server.app_dir)
+    return backups
+
+
+def import_bundle(server, bundle, *, user_map=None, create_users=True, move=False, replace=False,
+                  merge=False, telegram="keep", owner=None, log=print):
+    """Place a bundle's files and data on this server. Run with the service stopped.
+
+    An empty library receives the bundle as it is. A library that already has videos needs
+    merge=True (combine both, see telesaved.migration_merge) or replace=True (backed up first).
+    telegram chooses whose Telegram login the server keeps: "keep" this server's, or "incoming"
+    (the bundle's, when it was exported with include_telegram_session).
+
+    Files are placed and checked before any data changes, so a bad copy stops the import
+    with the target's database, settings and accounts untouched.
+    """
+    manifest = load_manifest(bundle)
+    bundle = os.path.abspath(bundle)
+    user_map = dict(user_map or {})
+    accounts = _check_import(server, bundle, manifest, user_map, telegram)
+    owner_ids = _resolve_owner(owner)
+    existing = _target_video_count(server)
+    if existing and merge:
+        from telesaved import migration_merge
+        return migration_merge.merge_bundle(server, bundle, manifest, accounts, user_map=user_map,
+                                            create_users=create_users, move=move, telegram=telegram,
+                                            owner_ids=owner_ids, log=log)
+    if existing and not replace:
+        raise MigrationError(f"This server's library already has {existing} videos. Pass --merge to combine "
+                             "the two libraries, or --replace to replace this one (a backup is taken first).")
+    download_dir = server.download_dir
+
+    placements = []
+    for entry in manifest.get("files") or []:
+        dst, root = _target_for(server, entry["path"])
+        src = os.path.join(bundle, "media", *entry["path"].split("/"))
+        if not os.path.isfile(src):
+            raise MigrationError(f"The bundle is missing {entry['path']}. Run verify, then copy the bundle again.")
+        placements.append((src, dst, root, entry))
+    conflicts = [entry["path"] for _src, dst, _root, entry in placements
+                 if os.path.exists(dst) and (not os.path.isfile(dst) or os.path.getsize(dst) != int(entry.get("size") or 0))]
+    if conflicts:
+        raise MigrationError(f"{len(conflicts)} files already exist on this server with different content, "
+                             f"for example {conflicts[0]}. Nothing was changed.")
+    _check_space(server, placements, move)
+
+    log(f"Placing {len(placements)} files")
+    placed = _place_files(placements, move=move, owner_ids=owner_ids, log=log)
 
     stamp = _stamp_for_filename()
     safety = _safety_backup(server, stamp)
@@ -834,24 +928,31 @@ def import_bundle(server, bundle, *, user_map=None, create_users=True, move=Fals
     shutil.copy2(os.path.join(bundle, "data", "telesaved.db"), tmp_db)
     os.replace(tmp_db, server.db_file)
     source = manifest.get("source") or {}
+    incoming_account = str(source.get("telegram_account_id") or "")
     renamed = {old: new for old, new in user_map.items() if old != new}
     with _connect(server.db_file) as conn:
         conn.execute("DELETE FROM app_meta WHERE key='telegram_account_id'")
-        for key, value in (("migration_imported_at", now_stamp()),
-                           ("migration_source_version", str(manifest.get("app_version") or "")),
-                           ("migration_source_telegram_account", str(source.get("telegram_account_id") or "")),
-                           ("migration_telegram_reconciled", "0")):
+        meta_rows = [("migration_imported_at", now_stamp()),
+                     ("migration_source_version", str(manifest.get("app_version") or "")),
+                     ("migration_source_telegram_account", incoming_account)]
+        if telegram == "incoming":
+            # The library's own login comes along, so nothing needs reconciling on connect.
+            meta_rows += [("migration_telegram_reconciled", "1")]
+            if incoming_account:
+                meta_rows.append(("telegram_account_id", incoming_account))
+        else:
+            meta_rows.append(("migration_telegram_reconciled", "0"))
+        for key, value in meta_rows:
             conn.execute("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)", (key, value))
         if _table_exists(conn, "tag_suggestions"):
             for old, new in renamed.items():
                 conn.execute("UPDATE tag_suggestions SET suggested_by=? WHERE suggested_by=?", (new, old))
         if _table_exists(conn, "audit_log"):
             detail = (f"Imported {len(manifest.get('videos') or {})} videos from TeleSaved "
-                      f"{manifest.get('app_version') or '?'}; user map: "
+                      f"{manifest.get('app_version') or '?'}; Telegram: {telegram}; user map: "
                       + (", ".join(f"{o}->{n}" for o, n in sorted(renamed.items())) or "none"))
             conn.execute("INSERT INTO audit_log (actor, action, detail, created_at) VALUES (?, ?, ?, ?)",
                          ("system", "migration.import", detail[:240], now_stamp()))
-        conn.commit()
 
     # Settings: the library's settings, with this server's download directory.
     settings = _read_json(os.path.join(bundle, "data", "settings.json"), {}) or {}
@@ -870,26 +971,17 @@ def import_bundle(server, bundle, *, user_map=None, create_users=True, move=Fals
         if isinstance(item, dict) and item.get("original_root"):
             item["original_root"] = download_dir
     _write_json(server.trash_index_file, trash)
-    # Caches rebuilt from the database on start; the legacy snapshot is rewritten on the first save.
-    for name in ("faiss_index.bin", "faiss_keys.json", "state.json"):
-        path = os.path.join(server.base_path, name)
-        if os.path.exists(path):
-            os.remove(path)
+    _drop_caches(server)
 
-    target_auth = _read_json(server.auth_file, None)
-    if not isinstance(target_auth, dict):
-        target_auth = {"version": 1, "enabled": True, "created_at": now_stamp(), "users": {}, "groups": {},
-                       "source_access": {"users": {}, "groups": {}}, "settings": {}}
+    target_auth = _load_target_auth(server)
     account_result = merge_accounts(target_auth, accounts, user_map, create_users=create_users)
     _write_json(server.auth_file, target_auth, private=True)
-
-    for path in (server.db_file, server.settings_file, server.trash_index_file, server.auth_file,
-                 os.path.join(server.base_path, "feedback.json"), os.path.join(server.base_path, "tag_mappings.json")):
-        if os.path.exists(path):
-            _chown(path, owner_ids, stop_at=server.base_path)
+    telegram_backups = _install_telegram_session(server, bundle, stamp, owner_ids) if telegram == "incoming" else {}
+    _chown_data_files(server, owner_ids)
 
     result = {
         "ok": True,
+        "mode": "replace" if existing else "new",
         "imported_at": now_stamp(),
         "bundle": bundle,
         "source_version": manifest.get("app_version"),
@@ -897,7 +989,9 @@ def import_bundle(server, bundle, *, user_map=None, create_users=True, move=Fals
         "files": len(placements),
         "files_placed": placed,
         "download_dir": download_dir,
-        "telegram_source_account": source.get("telegram_account_id") or "",
+        "telegram": telegram,
+        "telegram_source_account": incoming_account,
+        "telegram_backups": telegram_backups,
         "accounts": account_result,
         "user_map": user_map,
         "safety_backup": safety,
@@ -905,6 +999,29 @@ def import_bundle(server, bundle, *, user_map=None, create_users=True, move=Fals
     }
     _write_json(os.path.join(server.base_path, f"migration-import-{stamp}.json"), result)
     return result
+
+
+def _drop_caches(server):
+    """Caches rebuilt from the database on start; the legacy snapshot is rewritten on the first save."""
+    for name in ("faiss_index.bin", "faiss_keys.json", "state.json"):
+        path = os.path.join(server.base_path, name)
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def _load_target_auth(server):
+    target_auth = _read_json(server.auth_file, None)
+    if not isinstance(target_auth, dict):
+        target_auth = {"version": 1, "enabled": True, "created_at": now_stamp(), "users": {}, "groups": {},
+                       "source_access": {"users": {}, "groups": {}}, "settings": {}}
+    return target_auth
+
+
+def _chown_data_files(server, owner_ids):
+    for path in (server.db_file, server.settings_file, server.trash_index_file, server.auth_file,
+                 os.path.join(server.base_path, "feedback.json"), os.path.join(server.base_path, "tag_mappings.json")):
+        if os.path.exists(path):
+            _chown(path, owner_ids, stop_at=server.base_path)
 
 
 # ── Command line ──────────────────────────────────────────────────────────────────────────────
@@ -929,6 +1046,9 @@ def main(argv=None):
     p_export.add_argument("out")
     p_export.add_argument("--skip-absolute", action="store_true",
                           help="Leave out videos indexed by an absolute path (listed in the manifest)")
+    p_export.add_argument("--include-telegram-session", action="store_true",
+                          help="Also bundle this server's Telegram login, so the receiving server can use it "
+                               "(import --telegram incoming). Gives full access to the account: keep the bundle private.")
     p_verify = sub.add_parser("verify", help="Check a bundle after copying it")
     p_verify.add_argument("bundle")
     p_verify.add_argument("--quick", action="store_true", help="Check presence and sizes only, not checksums")
@@ -942,6 +1062,11 @@ def main(argv=None):
                           help="Move files out of the bundle instead of copying (saves space)")
     p_import.add_argument("--replace", action="store_true",
                           help="Replace a library that already has videos (backed up first)")
+    p_import.add_argument("--merge", action="store_true",
+                          help="Combine the bundle with a library that already has videos")
+    p_import.add_argument("--telegram", choices=TELEGRAM_CHOICES, default="keep",
+                          help="Which Telegram login this server keeps: its own (keep, default) or the "
+                               "bundle's (incoming; needs export --include-telegram-session)")
     p_import.add_argument("--owner", default=None,
                           help=f"System user to own imported files (default: {SERVICE_USER} when run as root)")
     args = parser.parse_args(argv)
@@ -961,10 +1086,14 @@ def main(argv=None):
                 _print_issues(result)
                 print("Ready to export." if result["ok"] else "Not ready: fix the blocking items above.")
         elif args.command == "export":
-            result = export_bundle(server, args.out, skip_absolute=args.skip_absolute, log=quiet)
+            result = export_bundle(server, args.out, skip_absolute=args.skip_absolute,
+                                   include_telegram_session=args.include_telegram_session, log=quiet)
             if not args.json:
                 print(f"Bundle written to {result['bundle']}: {result['videos']} videos, {result['files']} files, "
                       f"{result['bytes_human']}.")
+                if result["telegram_session_included"]:
+                    print("It includes this server's Telegram login. Anyone with the bundle can use that account: "
+                          "keep it private and delete it after the import.")
                 print("Copy the whole folder to the new server, then run: telesaved-migrate verify <folder>")
         elif args.command == "verify":
             result = verify_bundle(args.bundle, full=not args.quick)
@@ -976,17 +1105,33 @@ def main(argv=None):
         else:
             result = import_bundle(server, args.bundle, user_map=parse_user_map(args.map_user),
                                    create_users=not args.skip_users, move=args.move, replace=args.replace,
+                                   merge=args.merge, telegram=args.telegram,
                                    owner=args.owner or default_owner(), log=quiet)
             if not args.json:
                 acc = result["accounts"]
-                print(f"Imported {result['videos']} videos ({result['files']} files) into {result['download_dir']}.")
+                if result["mode"] == "merge":
+                    print(f"Merged {result['videos']} videos into {result['download_dir']}: {result['videos_new']} new, "
+                          f"{result['videos_renamed']} renamed (same path, different video), "
+                          f"{result['videos_already_here']} already here.")
+                    for item in result["renamed_sample"]:
+                        print(f"  renamed {item['from']} -> {item['to']}")
+                    kept = result["settings"]["kept_this_server"]
+                    if kept:
+                        print(f"Settings that differ kept this server's value: {', '.join(kept[:10])}"
+                              + (" ..." if len(kept) > 10 else ""))
+                    print("Retrain learning (AI Tag Studio -> Learning) to learn from both libraries.")
+                else:
+                    print(f"Imported {result['videos']} videos ({result['files']} files) into {result['download_dir']}.")
+                if result["telegram"] == "incoming":
+                    print("Telegram now uses the incoming server's login; this server's previous login is backed up "
+                          "in the backups folder.")
                 print(f"Users merged: {len(acc['merged'])}  created: {len(acc['created'])}  skipped: {len(acc['skipped'])}")
                 for item in acc["created"]:
                     print(f"  created {item['to']}" + (f" (was {item['from']})" if item["to"] != item["from"] else ""))
                 for name in acc["skipped"]:
                     print(f"  skipped {name}: no account here; use --map-user {name}=<name> to keep their access")
                 print(f"This server's previous data is backed up at {result['safety_backup']['backup']}.")
-                print("Start TeleSaved. If Telegram isn't connected yet, run telesaved-telegram-login first.")
+                print("TeleSaved starts again now. If Telegram isn't signed in here, run telesaved-telegram-login.")
     except MigrationError as e:
         if args.json:
             print(json.dumps({"ok": False, "error": str(e)}))
