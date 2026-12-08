@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — Move a library to a new server
+## 4.6.1 — Move a library to a new server
 
 - **Fix: NudeNet signals and detected audio language were lost on every save.** `save_state()` deleted and re-inserted the whole `videos` table without the `ai_signals` and `audio_language` columns, so both reset to empty. It now upserts only the columns it owns and deletes only videos that left the library. NudeNet signals for a newly downloaded video, classified before its row existed, are now kept until the first save. On the first start after upgrading, `audio_language` is restored once from the Whisper language still kept in each video's transcript metadata, so no re-transcription is needed. Lost `ai_signals` cannot be restored that way: run a full rescore to get them back.
 - **`telesaved-migrate`** moves a library with its files and data together: `check`, `export`, `verify` and `import`. See Administration → Moving to a new server.
