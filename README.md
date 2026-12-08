@@ -42,6 +42,8 @@ systemd/telesaved.service          venv-based systemd unit example
 scripts/install-telesaved-venv.sh  zero-touch venv installer for deployed systems
 scripts/repair-whisper-cli.sh      Whisper repair helper
 docs/                             project documentation
+man/                              man pages for the service and its commands (section 8)
+contrib/apt-repo-sync/             add each release to a self-hosted APT repository
 ```
 
 ## Quick start (Debian package — recommended)
@@ -61,6 +63,8 @@ After installation:
 2. Complete the 4-step setup wizard: Welcome → Telegram credentials (validated live) → vault path → admin account.
 3. Add a Telegram source under Administration → Sources.
 4. Videos download and are processed automatically.
+
+The package installs man pages for the service and each command: `man telesaved`, `man telesaved-telegram-login`, `man telesaved-repair-dependencies` and `man telesaved-migrate`.
 
 ## Quick start (from source)
 

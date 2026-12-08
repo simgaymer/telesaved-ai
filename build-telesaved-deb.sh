@@ -49,6 +49,7 @@ PACKAGED_PATHS=(
     requirements.txt
     scripts
     docs
+    man
     README.md
     CHANGELOG.md
     ARCHITECTURE.md
@@ -56,7 +57,9 @@ PACKAGED_PATHS=(
     LICENSE
     NOTICE
 )
-REQUIRED_PATHS=(app.py telesaved/__init__.py frontend/index.html)
+REQUIRED_PATHS=(app.py telesaved/__init__.py frontend/index.html man/telesaved.8)
+# Every command installed in /usr/local/sbin, plus the service itself, ships a man page from man/.
+MAN_PAGES=(telesaved telesaved-telegram-login telesaved-repair-dependencies telesaved-migrate)
 
 BLUE='\033[1;34m'
 GREEN='\033[1;32m'
@@ -180,7 +183,8 @@ create_package_tree() {
         "$package_root/lib/systemd/system" \
         "$package_root/usr/local/sbin" \
         "$package_root/usr/lib/telesaved" \
-        "$package_root/usr/share/doc/${PACKAGE_NAME}"
+        "$package_root/usr/share/doc/${PACKAGE_NAME}" \
+        "$package_root/usr/share/man/man8"
 }
 
 copy_application() {
@@ -605,6 +609,30 @@ MIGRATE_HELPER
         "$package_root/usr/local/sbin/telesaved-migrate"
 }
 
+write_man_pages() {
+    local package_root="$BUILD_ROOT/pkg"
+    local man_dir="$package_root/usr/share/man/man8"
+    local man_date name source target
+
+    info "Installing man pages"
+    # SOURCE_DATE_EPOCH keeps rebuilds of the same tree byte-identical.
+    man_date="$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)"
+    for name in "${MAN_PAGES[@]}"; do
+        source="$SOURCE_DIR/man/${name}.8"
+        [[ -f "$source" ]] || die "Missing man page: man/${name}.8"
+        target="$man_dir/${name}.8"
+        sed -e "s/@APP_VERSION@/${APP_VERSION}/g" -e "s/@DATE@/${man_date}/g" "$source" > "$target"
+        ! grep -q '@[A-Z_]*@' "$target" || die "man/${name}.8 has an unreplaced @PLACEHOLDER@."
+        if command -v groff >/dev/null 2>&1; then
+            local warnings
+            warnings="$(LC_ALL=C.UTF-8 groff -man -Tutf8 -ww -z "$target" 2>&1)" || true
+            [[ -z "$warnings" ]] || die "man/${name}.8 has formatting problems: $warnings"
+        fi
+        gzip -9n "$target"
+    done
+    ok "Installed ${#MAN_PAGES[@]} man pages."
+}
+
 write_maintainer_scripts() {
     local package_root="$BUILD_ROOT/pkg"
 
@@ -761,6 +789,9 @@ Useful commands:
   sudo telesaved-repair-dependencies
   sudo telesaved-migrate check      (then export / verify / import)
 
+Manual pages: man telesaved, man telesaved-telegram-login,
+man telesaved-repair-dependencies, man telesaved-migrate.
+
 Application-generated configuration, Telegram session files, databases, and
 media metadata are intentionally not included in the package build.
 README
@@ -800,6 +831,13 @@ validate_package_tree() {
     bash -n "$package_root/usr/local/sbin/telesaved-repair-dependencies"
     bash -n "$package_root/usr/local/sbin/telesaved-migrate"
     python_syntax_check "$package_root/opt/telesaved/app.py"
+
+    # Every installed command has a man page.
+    local command_path
+    for command_path in "$package_root"/usr/local/sbin/*; do
+        [[ -f "$package_root/usr/share/man/man8/${command_path##*/}.8.gz" ]] || \
+            die "${command_path##*/} has no man page: add man/${command_path##*/}.8 and list it in MAN_PAGES."
+    done
 
     # Belt and braces behind the PACKAGED_PATHS allowlist: no live-install data at any depth.
     local leaked
@@ -842,6 +880,10 @@ validate_built_package() {
     grep -q './usr/local/sbin/telesaved-telegram-login' "$contents_file" || die "Built package is missing the Telegram helper."
     grep -q './usr/local/sbin/telesaved-migrate' "$contents_file" || die "Built package is missing the migration helper."
     grep -q './usr/lib/telesaved/install-runtime.sh' "$contents_file" || die "Built package is missing the runtime installer."
+    local page
+    for page in "${MAN_PAGES[@]}"; do
+        grep -qF "./usr/share/man/man8/${page}.8.gz" "$contents_file" || die "Built package is missing the ${page}(8) man page."
+    done
 
     ok "Debian package contents validated."
 }
@@ -876,6 +918,7 @@ write_runtime_requirements
 write_runtime_installer
 write_service
 write_helper_commands
+write_man_pages
 write_maintainer_scripts
 write_control_metadata
 normalize_permissions

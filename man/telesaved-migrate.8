@@ -1,0 +1,235 @@
+.TH TELESAVED\-MIGRATE 8 "@DATE@" "TeleSaved AI @APP_VERSION@" "TeleSaved AI Manual"
+.nh
+.SH NAME
+telesaved\-migrate \- move a TeleSaved library to a new server, or merge it into a running one
+.SH SYNOPSIS
+.B sudo telesaved\-migrate
+.RB [ \-\-base\-path
+.IR DIR ]
+.RB [ \-\-json ]
+.B check
+.RB [ \-\-out
+.IR BUNDLE ]
+.PP
+.B sudo telesaved\-migrate
+.RI [ global\-options ]
+.B export
+.I BUNDLE
+.RB [ \-\-skip\-absolute ]
+.RB [ \-\-include\-telegram\-session ]
+.PP
+.B sudo telesaved\-migrate
+.RI [ global\-options ]
+.B verify
+.I BUNDLE
+.RB [ \-\-quick ]
+.PP
+.B sudo telesaved\-migrate
+.RI [ global\-options ]
+.B import
+.I BUNDLE
+.RB [ \-\-merge | \-\-replace ]
+.RB [ \-\-telegram
+.RB { keep | incoming }]
+.RB [ \-\-map\-user
+.IR OLD = NEW " ...]"
+.RB [ \-\-skip\-users ]
+.RB [ \-\-move ]
+.RB [ \-\-owner
+.IR USER ]
+.SH DESCRIPTION
+.B telesaved\-migrate
+moves a whole library: the videos and everything TeleSaved knows about them.
+That covers metadata, tags, scores, embeddings, transcripts, people's tag
+decisions, raw scores, learned models, settings, manual overrides, Trash,
+suggestions, the audit log and accounts, plus thumbnails, previews, scene
+images, audio, frames and Telegram metadata. Every file travels with a SHA\-256
+checksum, and videos keep their library paths, so each file lands next to its
+data.
+.PP
+The usual order is
+.B check
+and
+.B export
+on the old server, copy the bundle folder (for example with
+.BR "rsync \-a" ),
+then
+.B verify
+and
+.B import
+on the receiving server.
+.B export
+and
+.B import
+stop
+.B telesaved.service
+while they run and start it again afterwards.
+.PP
+The bundle holds users' password hashes, and with
+.B \-\-include\-telegram\-session
+a live Telegram login. Its folder is created readable by root only. Keep it
+private and delete it after the import.
+.SH COMMANDS
+.TP
+.B check
+Report what would move (videos, transcripts, decisions, models, Trash, users)
+and anything that would block the move or lose data: videos indexed by an
+absolute path, missing files, an unknown Telegram account, and too little
+space.
+.TP
+.BI export " BUNDLE"
+Write the bundle to the folder
+.IR BUNDLE .
+An interrupted export can be run again: it carries on and checks the files it
+already copied.
+.TP
+.BI verify " BUNDLE"
+Check every file's size and checksum after copying the bundle.
+.TP
+.BI import " BUNDLE"
+Bring the bundle into this server. Files are placed and checked against their
+checksums before any data changes, and this server's previous data is backed
+up to
+.IR base_path /backups/
+first. A missing, corrupt or conflicting file stops the import and leaves the
+server as it was. A report is written to
+.IR base_path /migration\-import\-*.json
+or
+.IR base_path /migration\-merge\-*.json .
+.SH OPTIONS
+.SS Global options
+These go before the command.
+.TP
+.BI \-\-base\-path " DIR"
+TeleSaved's data folder. Default: the
+.B base_path
+in
+.IR /opt/telesaved/config.json .
+.TP
+.B \-\-json
+Print the result as JSON instead of a summary.
+.TP
+.BI \-\-app\-dir " DIR"
+TeleSaved's application folder. The packaged command always passes
+.IR /opt/telesaved .
+.SS check
+.TP
+.BI \-\-out " BUNDLE"
+The folder the bundle will be written to, to check there's room for it.
+.SS export
+.TP
+.B \-\-skip\-absolute
+Leave out videos indexed by an absolute path, which can't be placed on another
+server. The manifest lists them.
+.TP
+.B \-\-include\-telegram\-session
+Also put this server's Telegram login, and its API id and hash, in the bundle,
+so the receiving server can use it with
+.BR "import \-\-telegram incoming" .
+Anyone with the bundle can then use that account.
+.SS verify
+.TP
+.B \-\-quick
+Check only that files are present and the right size, not their checksums.
+.SS import
+.TP
+.B \-\-merge
+Combine the bundle with a library that already has videos. Videos are matched
+by checksum: one already here isn't copied again but gains the incoming copy's
+missing metadata and people's tag decisions; one whose path is taken by a
+different video is renamed
+.IB name __imported\- checksum . ext
+with its derived files. This server's files are never overwritten. Where both
+servers set the same setting, this server's value wins. Learned models stay
+this server's until you retrain them.
+.TP
+.B \-\-replace
+Replace a library that already has videos. It is backed up first.
+.PP
+Without
+.B \-\-merge
+or
+.BR \-\-replace ,
+an import into a library that has videos is refused.
+.TP
+.BR \-\-telegram " {" keep | incoming }
+Which Telegram login this server uses afterwards.
+.B keep
+(the default) keeps its own; only channel "already seen" ids come over, because
+Saved Messages and private\-chat ids belong to the account that downloaded
+them.
+.B incoming
+installs the bundle's login, which needs
+.BR "export \-\-include\-telegram\-session" ;
+this server's session file and
+.I config.json
+are backed up first.
+.TP
+.BI \-\-map\-user " OLD" = NEW
+Give user
+.IR OLD 's
+source access and pending suggestions to
+.I NEW
+on this server. Repeatable.
+.TP
+.B \-\-skip\-users
+Don't create accounts that exist only in the bundle. Skipped users are listed
+so you can map them.
+.TP
+.B \-\-move
+Move files out of the bundle instead of copying them, to save space when the
+bundle is on the same disk.
+.TP
+.BI \-\-owner " USER"
+System user to own imported files. Default:
+.B telesaved
+when run as root.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+.B check
+or
+.B verify
+found problems, or the command wasn't run as root.
+.TP
+.B 2
+The command stopped; the message says why, and an import leaves the server as
+it was.
+.SH EXAMPLES
+On the old server:
+.PP
+.RS
+.nf
+sudo telesaved\-migrate check \-\-out /mnt/transfer/bundle
+sudo telesaved\-migrate export /mnt/transfer/bundle
+.fi
+.RE
+.PP
+On a new, empty server:
+.PP
+.RS
+.nf
+sudo telesaved\-migrate verify /srv/transfer/bundle
+sudo telesaved\-migrate import /srv/transfer/bundle \-\-map\-user jamie=jvillegas
+.fi
+.RE
+.PP
+Into a server that already has a library, taking over the old server's
+Telegram login:
+.PP
+.RS
+.nf
+sudo telesaved\-migrate export /mnt/transfer/bundle \-\-include\-telegram\-session
+sudo telesaved\-migrate import /srv/transfer/bundle \-\-merge \-\-telegram incoming
+.fi
+.RE
+.SH SEE ALSO
+.BR telesaved (8),
+.BR telesaved\-telegram\-login (8),
+.BR rsync (1)
+.PP
+.I /opt/telesaved/docs/ADMINISTRATION.md
+(Moving to a new server; Merging into a running server)

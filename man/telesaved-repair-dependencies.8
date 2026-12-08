@@ -1,0 +1,48 @@
+.TH TELESAVED\-REPAIR\-DEPENDENCIES 8 "@DATE@" "TeleSaved AI @APP_VERSION@" "TeleSaved AI Manual"
+.nh
+.SH NAME
+telesaved\-repair\-dependencies \- rebuild TeleSaved's Python environment
+.SH SYNOPSIS
+.B sudo telesaved\-repair\-dependencies
+.SH DESCRIPTION
+.B telesaved\-repair\-dependencies
+rebuilds
+.I /opt/telesaved/venv
+from scratch with the pinned runtime requirements: CPU\-only PyTorch,
+OpenAI CLIP, Whisper, FAISS, Ultralytics, NudeNet, Telethon, aiohttp and the
+others. Use it when TeleSaved won't start because of a missing or broken
+Python package, or after the system Python was upgraded.
+.PP
+Package upgrades reuse the environment when its inputs haven't changed. A
+repair always rebuilds it, because an environment can pass that check and
+still be broken.
+.PP
+The command stops
+.B telesaved.service
+while it runs, then reloads systemd and starts the service again when it
+exits. It needs internet access, so that
+.B pip
+can download the packages.
+.SH OPTIONS
+None.
+.SH EXIT STATUS
+.TP
+.B 0
+The environment was rebuilt.
+.TP
+non\-zero
+Not run as root, or the rebuild failed. The installer's output says which
+step failed.
+.SH FILES
+.TP
+.I /opt/telesaved/venv/
+The Python environment that is rebuilt.
+.TP
+.I /usr/lib/telesaved/install\-runtime.sh
+The installer this command runs.
+.TP
+.I /usr/lib/telesaved/requirements\-runtime.txt
+The pinned requirements it installs.
+.SH SEE ALSO
+.BR telesaved (8),
+.BR telesaved\-telegram\-login (8)

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Man pages.** The package installs section 8 man pages for the service and every command: `telesaved(8)`, `telesaved-telegram-login(8)`, `telesaved-repair-dependencies(8)` and `telesaved-migrate(8)`. They cover options, exit codes, files and every `TELESAVED_*` environment variable with its default. `contrib/apt-repo-sync` has `telesaved-apt-sync(8)`.
+  - The build fails if a command has no man page, and tests fail if an option, subcommand, environment variable or default changes without its page.
+
 ## 4.7.0 — Merge a library into a running server
 
 - **`telesaved-migrate import --merge`** combines a bundle with a server that already has its own library. See Administration → Merging into a running server.
