@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 4.7.1 — Man pages
 
 - **Man pages.** The package installs section 8 man pages for the service and every command: `telesaved(8)`, `telesaved-telegram-login(8)`, `telesaved-repair-dependencies(8)` and `telesaved-migrate(8)`. They cover options, exit codes, files and every `TELESAVED_*` environment variable with its default. `contrib/apt-repo-sync` has `telesaved-apt-sync(8)`.
   - The build fails if a command has no man page, and tests fail if an option, subcommand, environment variable or default changes without its page.
+- **`contrib/apt-repo-sync`**: `telesaved-apt-sync` runs on a self-hosted APT repository server and adds each new release from GitHub, after checking its SHA-256 and package fields, then re-signs the repository. It pulls, so it needs no self-hosted runner, inbound access or GitHub secret.
+- Removed the broken `materialize-recovery` workflow and the leftovers of the 4.4.3 source recovery.
 
 ## 4.7.0 — Merge a library into a running server
 
