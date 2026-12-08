@@ -1,0 +1,192 @@
+.TH TELESAVED 8 "@DATE@" "TeleSaved AI @APP_VERSION@" "TeleSaved AI Manual"
+.nh
+.SH NAME
+telesaved \- local\-first Telegram video archive with AI indexing
+.SH SYNOPSIS
+.B systemctl
+.RB { start | stop | restart | status }
+.B telesaved.service
+.PP
+.B /opt/telesaved/venv/bin/python /opt/telesaved/app.py
+.SH DESCRIPTION
+.B TeleSaved AI
+downloads videos from the Telegram sources you choose, stores them in a local
+library and indexes them: thumbnails, hover previews and scene images, CLIP,
+YOLO and NudeNet tagging, FAISS semantic search, and Whisper transcripts.
+Everything is managed from a web interface.
+.PP
+The package runs it as the
+.B telesaved.service
+systemd unit, as the unprivileged
+.B telesaved
+system user, from
+.IR /opt/telesaved .
+The web interface listens on all interfaces at TCP port
+.BR 8080 :
+open
+.BI http:// server :8080/
+in a browser. On first start, a setup page asks for the Telegram API id and
+hash, the data folder and an administrator account.
+.PP
+The application takes no command\-line options. It is configured through
+.IR config.json ,
+the web interface (stored in
+.IR settings.json )
+and the environment variables below.
+.PP
+If Telegram can't be reached, or credentials exist but the Telegram login
+hasn't been authorized yet, the library stays available and Telegram jobs pause
+until the connection returns. Authorize the login with
+.BR telesaved\-telegram\-login (8).
+.SH ENVIRONMENT
+Values in
+.I config.json
+take precedence over
+.BR TELESAVED_API_ID ,
+.B TELESAVED_API_HASH
+and
+.BR TELESAVED_BASE_PATH .
+Set variables for the service with
+.BR "systemctl edit telesaved.service" .
+.TP
+.B TELESAVED_BASE_PATH
+Data folder, used when
+.I config.json
+doesn't set
+.BR base_path .
+Default:
+.IR /mnt/rda1/.vault/telesaved .
+.TP
+.BR TELESAVED_API_ID ", " TELESAVED_API_HASH
+Telegram API credentials, used only when
+.I config.json
+doesn't exist.
+.TP
+.B TELESAVED_WHISPER_BIN
+Path of the
+.B whisper
+command. The service sets it to
+.IR /opt/telesaved/venv/bin/whisper ;
+otherwise it is looked up in
+.BR PATH .
+.TP
+.B TELESAVED_WHISPER_MODEL
+Whisper model name. Default:
+.BR tiny .
+.TP
+.B TELESAVED_WHISPER_LANGUAGE
+Transcription language code, or
+.B auto
+to detect it. Default:
+.BR en .
+.TP
+.B TELESAVED_WHISPER_DEVICE
+Device Whisper runs on. Default:
+.BR cpu .
+.TP
+.B TELESAVED_WHISPER_TIMEOUT
+Seconds before a transcription is stopped. Default:
+.BR 3600 .
+.TP
+.B TELESAVED_WHISPER_VERBOSE
+Pass Whisper's
+.B \-\-verbose
+setting. Default:
+.BR True .
+.TP
+.B TELESAVED_WHISPER_TEMPERATURE
+Sampling temperature. Default:
+.BR 0 .
+.TP
+.B TELESAVED_WHISPER_CONDITION_ON_PREVIOUS_TEXT
+Let Whisper use the previous segment as context. Default:
+.BR False ,
+which reduces repeated text.
+.TP
+.BR TELESAVED_WHISPER_COMPRESSION_RATIO_THRESHOLD ", " TELESAVED_WHISPER_LOGPROB_THRESHOLD ", " TELESAVED_WHISPER_NO_SPEECH_THRESHOLD
+Whisper's own decoding thresholds. Defaults:
+.BR 2.4 ,
+.B \-1.0
+and
+.BR 0.60 .
+.TP
+.B TELESAVED_WHISPER_HALLUCINATION_GUARD
+Set to
+.BR 0 ,
+.BR false ,
+.B no
+or
+.B off
+to keep segments that look like Whisper hallucinations. Default:
+.B 1
+(drop them).
+.TP
+.BR TELESAVED_WHISPER_FILTER_NO_SPEECH_PROB ", " TELESAVED_WHISPER_FILTER_AVG_LOGPROB ", " TELESAVED_WHISPER_FILTER_COMPRESSION_RATIO ", " TELESAVED_WHISPER_FILTER_REPEAT_SCORE
+Limits the hallucination guard uses to drop a segment. Defaults:
+.BR 0.72 ,
+.BR \-1.25 ,
+.B 3.0
+and
+.BR 0.62 .
+.TP
+.B TELESAVED_TRANSCRIPT_SPEAKER_COUNT
+Number of speakers used for best\-effort speaker labels in transcripts, from 1
+to 6. Default:
+.BR 2 .
+.SH FILES
+.TP
+.I /opt/telesaved/config.json
+Telegram
+.B api_id
+and
+.BR api_hash ,
+and the data folder
+.BR base_path .
+Written by the setup page.
+.TP
+.I /opt/telesaved/telesaved_session.session
+The Telegram login. Anyone with this file can use the account.
+.TP
+.I /opt/telesaved/venv/
+Python environment, built on this machine when the package is installed.
+Rebuild it with
+.BR telesaved\-repair\-dependencies (8).
+.TP
+.I /lib/systemd/system/telesaved.service
+The systemd unit.
+.PP
+In the data folder
+.RI ( base_path ):
+.TP
+.I telesaved.db
+SQLite database: videos, metadata, tags, scores, embeddings, transcripts,
+people's tag decisions, learned models, suggestions and the audit log.
+.TP
+.IR settings.json ", " auth.json ", " feedback.json ", " tag_mappings.json ", " jobs.json
+Settings, users and groups, manual overrides, tag display mappings and the job queue.
+.TP
+.IR thumbs/ ", " previews/ ", " scenes/ ", " audio/ ", " frames/ ", " telegram_metadata/
+Files derived from each video.
+.TP
+.IR trash/ ", " backups/
+Deleted videos awaiting restore, and backups.
+.TP
+.IR telesaved.log ", " whisper.log
+Application and transcription logs. The service also logs to the journal:
+.BR "journalctl \-u telesaved.service" .
+.PP
+Downloaded videos are stored in the download directory chosen in the web
+interface.
+.SH SEE ALSO
+.BR telesaved\-telegram\-login (8),
+.BR telesaved\-repair\-dependencies (8),
+.BR telesaved\-migrate (8),
+.BR telesaved\-apt\-sync (8),
+.BR systemctl (1),
+.BR journalctl (1)
+.PP
+Documentation:
+.I /opt/telesaved/docs/
+and
+.UR https://github.com/simgaymer/telesaved\-ai
+.UE

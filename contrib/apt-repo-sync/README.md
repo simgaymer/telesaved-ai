@@ -28,6 +28,9 @@ On the repository server, as root:
 ```bash
 install -m 0755 telesaved-apt-sync /usr/local/sbin/
 install -m 0644 telesaved-apt-sync.service telesaved-apt-sync.timer /etc/systemd/system/
+install -d /usr/local/share/man/man8
+sed -e "s/@APP_VERSION@/$(git describe --tags --abbrev=0 2>/dev/null || echo current)/" \
+    -e "s/@DATE@/$(date -u +%Y-%m-%d)/" telesaved-apt-sync.8 | gzip -9n > /usr/local/share/man/man8/telesaved-apt-sync.8.gz
 systemctl daemon-reload
 DRY_RUN=1 /usr/local/sbin/telesaved-apt-sync     # shows what it would add
 systemctl enable --now telesaved-apt-sync.timer   # first run adds every missing release

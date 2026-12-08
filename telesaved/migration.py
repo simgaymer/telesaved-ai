@@ -1033,9 +1033,11 @@ def _print_issues(report):
             print(f"      {path}")
 
 
-def main(argv=None):
+def build_parser():
+    """The telesaved-migrate command line; man/telesaved-migrate.8 documents every option here."""
     parser = argparse.ArgumentParser(prog="telesaved-migrate",
-                                     description="Move a TeleSaved library, with its files and data, to a new server.")
+                                     description="Move a TeleSaved library, with its files and data, to a new server "
+                                                 "or merge it into a running one.")
     parser.add_argument("--app-dir", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     parser.add_argument("--base-path", default=None, help="TeleSaved data folder (default: from config.json)")
     parser.add_argument("--json", action="store_true", help="Print the result as JSON")
@@ -1069,7 +1071,11 @@ def main(argv=None):
                                "bundle's (incoming; needs export --include-telegram-session)")
     p_import.add_argument("--owner", default=None,
                           help=f"System user to own imported files (default: {SERVICE_USER} when run as root)")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     server = Server(args.app_dir, args.base_path)
     quiet = (lambda *_a, **_k: None) if args.json else print
     try:

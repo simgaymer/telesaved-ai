@@ -1,0 +1,53 @@
+.TH TELESAVED\-TELEGRAM\-LOGIN 8 "@DATE@" "TeleSaved AI @APP_VERSION@" "TeleSaved AI Manual"
+.nh
+.SH NAME
+telesaved\-telegram\-login \- sign TeleSaved in to Telegram
+.SH SYNOPSIS
+.B sudo telesaved\-telegram\-login
+.SH DESCRIPTION
+.B telesaved\-telegram\-login
+authorizes the Telegram account TeleSaved downloads from. It reads the API id
+and hash from
+.IR /opt/telesaved/config.json ,
+then Telegram asks, in the terminal, for the phone number, the login code it
+sends, and the two\-step\-verification password if the account has one. On
+success it prints the name of the authorized account.
+.PP
+The command stops
+.B telesaved.service
+while it runs and starts it again when it exits, whether or not the login
+succeeded.
+.PP
+Run it after installing, to switch to another account, or when Telegram has
+signed TeleSaved out. Complete the setup page first, so that
+.I config.json
+exists.
+.SH OPTIONS
+None.
+.SH EXIT STATUS
+.TP
+.B 0
+Telegram is authorized.
+.TP
+.B 1
+Not run as root, the Python environment is missing (run
+.BR telesaved\-repair\-dependencies (8)),
+or the authorization failed.
+.TP
+.B 2
+.I config.json
+doesn't exist yet.
+.SH FILES
+.TP
+.I /opt/telesaved/config.json
+Source of
+.B api_id
+and
+.BR api_hash .
+.TP
+.I /opt/telesaved/telesaved_session.session
+The login this command creates or renews. Anyone with this file can use the
+account: keep it private.
+.SH SEE ALSO
+.BR telesaved (8),
+.BR telesaved\-migrate (8)

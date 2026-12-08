@@ -1,0 +1,101 @@
+.TH TELESAVED\-APT\-SYNC 8 "@DATE@" "TeleSaved AI @APP_VERSION@" "TeleSaved AI Manual"
+.nh
+.SH NAME
+telesaved\-apt\-sync \- add new TeleSaved releases to a local APT repository
+.SH SYNOPSIS
+.B telesaved\-apt\-sync
+.PP
+.B systemctl start telesaved\-apt\-sync.service
+.SH DESCRIPTION
+.B telesaved\-apt\-sync
+runs on the server that hosts a signed APT repository and pulls new TeleSaved
+releases from GitHub's public releases API. It needs no inbound access and no
+GitHub credentials.
+.PP
+For each published, non\-prerelease
+.BI v X . Y . Z
+release whose
+.BI telesaved\-ai_ X . Y . Z _all.deb
+isn't in the pool yet, it downloads the package and its
+.I .sha256
+file, checks the checksum and that the package's
+.BR Package ,
+.B Version
+and
+.B Architecture
+fields match, and places it in the pool. If anything was added, it then runs
+.B UPDATE_CMD
+once to rebuild and sign the repository indexes.
+.PP
+A release whose package isn't attached yet is retried on the next run. A
+checksum or control\-field mismatch stops the run without changing the
+repository. Runs don't overlap: a run that finds another one in progress exits
+at once.
+.PP
+.B telesaved\-apt\-sync.timer
+runs it every 15 minutes.
+.SH OPTIONS
+None. Settings come from the environment.
+.SH ENVIRONMENT
+The service reads these from
+.IR /etc/default/telesaved\-apt\-sync .
+.TP
+.B GITHUB_REPO
+Where releases are published, as
+.IR owner / name .
+Default:
+.BR simgaymer/telesaved\-ai .
+.TP
+.B REPO_DIR
+Root of the APT repository. Default:
+.IR /var/www/html/apt .
+.TP
+.B POOL_SUBDIR
+Folder inside
+.B REPO_DIR
+for the packages. Default:
+.IR pool/main/t/telesaved\-ai .
+.TP
+.B UPDATE_CMD
+Command that rebuilds and signs the indexes. Default:
+.IR /usr/local/bin/update\-apt\-repo .
+.TP
+.B MIN_VERSION
+Ignore releases older than this. Default:
+.BR 0.0.0 .
+.TP
+.B DRY_RUN
+Set to
+.B 1
+to report what would be added and change nothing.
+.SH EXIT STATUS
+.TP
+.B 0
+Up to date, packages added, nothing to do yet, or another run is in progress.
+.TP
+.B 1
+The releases couldn't be read, a checksum or control field didn't match, a
+setting is invalid, or
+.B UPDATE_CMD
+failed.
+.SH FILES
+.TP
+.I /usr/local/sbin/telesaved\-apt\-sync
+The command.
+.TP
+.IR /etc/systemd/system/telesaved\-apt\-sync.service ", " /etc/systemd/system/telesaved\-apt\-sync.timer
+The systemd units.
+.TP
+.IB REPO_DIR /.telesaved\-apt\-sync.lock
+Lock that keeps runs from overlapping.
+.SH EXAMPLES
+.RS
+.nf
+DRY_RUN=1 telesaved\-apt\-sync
+systemctl list\-timers telesaved\-apt\-sync.timer
+journalctl \-u telesaved\-apt\-sync.service \-n 20
+.fi
+.RE
+.SH SEE ALSO
+.BR telesaved (8),
+.BR apt\-ftparchive (1)

@@ -24,6 +24,12 @@ leave it able to build a working package. In the same change:
   `.sha256` within 15 minutes (`contrib/apt-repo-sync/`), so keep both asset names unchanged.
 - **New command, service setting or install step**: change the builder's helper scripts, systemd
   unit and `install-runtime.sh`, not only `systemd/` or `scripts/`.
+- **Man pages**: every command in `/usr/local/sbin` and the service have a section 8 page in
+  `man/`, listed in the builder's `MAN_PAGES`. A new command needs its page in the same change. A
+  new or changed option, subcommand, exit code, file, `TELESAVED_*` environment variable or default
+  needs its page updated too (`contrib/` scripts keep their page next to them).
+  `tests/test_man_pages.py` fails on missing pages, undocumented options and variables, and
+  defaults that differ from the code.
 
 `tests/test_deb_builder.py` fails when imports, packaged paths, requirements or the CLIP pin drift.
 The CI `deb-build` job builds the real package on every pull request.
