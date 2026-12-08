@@ -1,0 +1,22 @@
+[Unit]
+Description=Add new TeleSaved releases to the local APT repository
+Documentation=https://github.com/simgaymer/telesaved-ai/blob/main/contrib/apt-repo-sync/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/telesaved-apt-sync
+ExecStart=/usr/local/sbin/telesaved-apt-sync
+# Runs as root because the repository's signing key is root's; keep everything else read-only.
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/root/.gnupg
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Add new TeleSaved releases from GitHub to a local, signed APT repository.
+#
+# Pulls rather than pushes: the repository server asks GitHub's public releases API for
+# telesaved-ai_X.Y.Z_all.deb and its .sha256, so no runner, inbound access or GitHub secret is
+# needed. Each new package is checked against its published SHA-256 and its control fields, placed
+# in the pool, and the repository is re-indexed and re-signed once with UPDATE_CMD.
+#
+# Settings (environment, or /etc/default/telesaved-apt-sync for the systemd unit):
+#   GITHUB_REPO   owner/name of the TeleSaved repository   (default simgaymer/telesaved-ai)
+#   REPO_DIR      root of the APT repository                (default /var/www/html/apt)
+#   POOL_SUBDIR   where telesaved-ai packages live in it    (default pool/main/t/telesaved-ai)
+#   UPDATE_CMD    re-index and sign the repository          (default /usr/local/bin/update-apt-repo)
+#   MIN_VERSION   ignore releases older than this           (default 0.0.0)
+#   DRY_RUN=1     report what would be added, change nothing
+set -Eeuo pipefail
+
+GITHUB_REPO=${GITHUB_REPO:-simgaymer/telesaved-ai}
+REPO_DIR=${REPO_DIR:-/var/www/html/apt}
+POOL_SUBDIR=${POOL_SUBDIR:-pool/main/t/telesaved-ai}
+UPDATE_CMD=${UPDATE_CMD:-/usr/local/bin/update-apt-repo}
+MIN_VERSION=${MIN_VERSION:-0.0.0}
+DRY_RUN=${DRY_RUN:-0}
+PACKAGE=telesaved-ai
+API="https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30"
+
+log() { printf '%s\n' "$*"; }
+die() { printf 'telesaved-apt-sync: %s\n' "$*" >&2; exit 1; }
+
+[[ "$GITHUB_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "GITHUB_REPO '$GITHUB_REPO' is not owner/name."
+[[ -d "$REPO_DIR" ]] || die "REPO_DIR $REPO_DIR does not exist."
+[[ -x "$UPDATE_CMD" ]] || die "UPDATE_CMD $UPDATE_CMD is not executable."
+for tool in curl jq sha256sum dpkg-deb flock; do
+    command -v "$tool" > /dev/null || die "$tool is required."
+done
+
+pool="$REPO_DIR/$POOL_SUBDIR"
+mkdir -p "$pool"
+
+# One run at a time: a slow download must not overlap the next timer tick.
+exec 9> "$REPO_DIR/.telesaved-apt-sync.lock"
+flock -n 9 || { log "Another sync is running; skipping."; exit 0; }
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+
+fetch() {  # fetch URL FILE
+    curl -fsSL --proto '=https' --retry 3 --retry-delay 5 --max-time 600 \
+        -H 'Accept: application/octet-stream' -o "$2" "$1"
+}
+
+curl -fsSL --proto '=https' --retry 3 --max-time 60 \
+    -H 'Accept: application/vnd.github+json' -o "$work/releases.json" "$API" \
+    || die "Could not read releases from $API."
+
+# Published, non-prerelease vX.Y.Z releases, oldest first, with both assets.
+jq -r --arg pkg "$PACKAGE" '
+    .[] | select(.draft == false and .prerelease == false)
+        | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+        | (.tag_name | ltrimstr("v")) as $v
+        | ($pkg + "_" + $v + "_all.deb") as $deb
+        | [ $v,
+            ((.assets[] | select(.name == $deb) | .browser_download_url) // ""),
+            ((.assets[] | select(.name == ($deb + ".sha256")) | .browser_download_url) // "") ]
+        | @tsv' "$work/releases.json" | sort -V > "$work/candidates.tsv"
+
+added=()
+while IFS=$'\t' read -r version deb_url sum_url; do
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    version_ge "$version" "$MIN_VERSION" || continue
+    deb="${PACKAGE}_${version}_all.deb"
+    [[ -e "$pool/$deb" ]] && continue
+    if [[ -z "$deb_url" || -z "$sum_url" ]]; then
+        log "v$version: release has no $deb with a .sha256 yet; will retry next run."
+        continue
+    fi
+    case "$deb_url$sum_url" in
+        *[!A-Za-z0-9:/._~%+-]*) die "v$version: unexpected characters in asset URLs." ;;
+    esac
+    if [[ "$DRY_RUN" == 1 ]]; then
+        log "v$version: would add $deb"
+        continue
+    fi
+
+    log "v$version: downloading $deb"
+    fetch "$deb_url" "$work/$deb" || { log "v$version: download failed; will retry next run."; continue; }
+    fetch "$sum_url" "$work/$deb.sha256" || { log "v$version: checksum download failed; will retry next run."; continue; }
+
+    expected="$(awk 'NR==1 {print $1}' "$work/$deb.sha256")"
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "v$version: $deb.sha256 is not a SHA-256 checksum."
+    actual="$(sha256sum "$work/$deb" | awk '{print $1}')"
+    [[ "$actual" == "$expected" ]] || die "v$version: checksum mismatch for $deb (got $actual, expected $expected)."
+
+    pkg_name="$(dpkg-deb -f "$work/$deb" Package)"
+    pkg_version="$(dpkg-deb -f "$work/$deb" Version)"
+    pkg_arch="$(dpkg-deb -f "$work/$deb" Architecture)"
+    [[ "$pkg_name" == "$PACKAGE" && "$pkg_version" == "$version" && "$pkg_arch" == all ]] \
+        || die "v$version: $deb says Package=$pkg_name Version=$pkg_version Architecture=$pkg_arch."
+
+    install -m 0644 "$work/$deb" "$pool/.$deb.part"
+    mv -f "$pool/.$deb.part" "$pool/$deb"
+    added+=("$version")
+    log "v$version: added $deb (sha256 $actual)"
+done < "$work/candidates.tsv"
+
+if [[ "$DRY_RUN" == 1 ]]; then
+    log "Dry run: nothing changed."
+    exit 0
+fi
+if (( ${#added[@]} == 0 )); then
+    log "Up to date: no new $PACKAGE releases."
+    exit 0
+fi
+
+log "Re-indexing and signing the repository for: ${added[*]}"
+"$UPDATE_CMD"
