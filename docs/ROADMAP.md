@@ -32,6 +32,7 @@ Completed bundle roadmap:
 | 4.5.20 | AI Tag Studio, phase 2 (tune thresholds, weights and prompts) |
 | 4.6.0 | AI Tag Studio, phase 3 (raw scores, instant weights, a learned model per tag) |
 | 4.6.1 | Move a library to a new server (`telesaved-migrate`); NudeNet signals and audio language kept across saves |
+| 4.7.0 | Merge a library into a running server (`telesaved-migrate import --merge`), with a choice of Telegram login |
 
 Recommended next priorities:
 

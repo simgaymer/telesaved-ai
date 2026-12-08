@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.7.0 — Merge a library into a running server
 
 - **`telesaved-migrate import --merge`** combines a bundle with a server that already has its own library. See Administration → Merging into a running server.
   - Videos are matched by checksum. A video already on the server isn't copied again, but gains the incoming copy's missing metadata, transcript, embedding and people's tag decisions. An incoming video whose path is taken by a different video is renamed `name__imported-<checksum>.ext`, with its thumbnail, preview, scenes and Telegram sidecar. The receiving server's files are never overwritten.
