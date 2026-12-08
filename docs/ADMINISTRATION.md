@@ -213,7 +213,7 @@ Every file's size and checksum is checked. `--quick` checks only that the files 
 
 ### 4. Import on the new server
 
-Install TeleSaved and complete the setup page first. The new server's own settings decide where things go: the download directory, data folder and Telegram credentials. The new library must be empty.
+Install TeleSaved and complete the setup page first. The new server's own settings decide where things go: the download directory, data folder and Telegram credentials. The new library must be empty; to combine the bundle with a server that already has videos, see [Merging into a running server](#merging-into-a-running-server).
 
 ```bash
 sudo telesaved-migrate import /srv/transfer/telesaved-bundle --map-user jamie=jvillegas
@@ -237,7 +237,7 @@ TeleSaved accounts and their source access move with the library:
 
 ### A different Telegram account
 
-The Telegram session isn't migrated. Sign the new server in with `sudo telesaved-telegram-login`, using the same account or a different one.
+By default the Telegram session isn't migrated. Sign the new server in with `sudo telesaved-telegram-login`, using the same account or a different one. To bring the old server's login instead, export with `--include-telegram-session` and import with `--telegram incoming` (see [Which Telegram login to keep](#which-telegram-login-to-keep)).
 
 Every Telegram item in the bundle records which account downloaded it. The first time the new server connects to Telegram, it compares accounts and adds a `migration.telegram_account` entry to the audit log:
 
@@ -246,3 +246,43 @@ Every Telegram item in the bundle records which account downloaded it. The first
 - **Unknown account** (the old server never recorded it): treated as different, which is the safe choice.
 
 The new server's own system user (`telesaved`) owns the imported files, so the old server's user and group ids don't matter.
+
+## Merging into a running server
+
+`telesaved-migrate import --merge` combines a bundle with a server that already has its own library. Both libraries end up on the receiving server, each video still next to its data. Export and verify the bundle as in steps 1–3 above, then on the receiving server:
+
+```bash
+sudo telesaved-migrate import /srv/transfer/telesaved-bundle --merge --telegram keep
+```
+
+Without `--merge` (or `--replace`, which wipes the receiving library first), an import into a non-empty library is refused.
+
+### How videos are matched
+
+Each incoming video is compared with the receiving library by its SHA-256 checksum and its library path:
+
+- **Already here** (same checksum, any path): the file isn't copied again. The receiving server's video keeps its tags and scores. It gains what it was missing from the incoming copy: empty metadata fields such as a transcript, an embedding, NudeNet signals or the audio language. People's tag decisions from the other server are added where this server has none, or only the AI's own label, for that tag.
+- **Path taken by a different video:** the incoming video is renamed to `name__imported-<checksum>.ext` in the same folder. Its thumbnail, preview, scene images and Telegram sidecar are renamed with it, and its metadata records the old path in `merged_from_path`. The rename is listed in the report.
+- **New:** copied at its own path, with all its data.
+
+The receiving server's files are never overwritten. A derived file (thumbnail, frames) that would clash is skipped in favour of the receiving server's own.
+
+### What else is combined
+
+- **Settings:** tag weights, thresholds, prompts, tag details and source profiles are merged key by key; where both servers set the same key, the receiving server's value wins and the report lists it. Custom tags and sources are combined. Smart collections and automation rules are added; one whose id is already taken is added as `<id>-imported` with "(imported)" in its name. The download directory, privacy and learning settings stay the receiving server's.
+- **Manual overrides, suggestions, Trash, content checksums and the audit log** are combined. Audit entries from the other server are prefixed `[merged]`, and a `migration.merge` entry records the import. Trash items with a clashing id get a new one.
+- **Learned models** stay the receiving server's. The report reminds you to **Retrain now** on AI Tag Studio → Learning, so the models learn from both servers' decisions.
+- **Accounts** are handled as in [Different usernames](#different-usernames).
+
+Before any data changes, the receiving server's data is backed up to `{base_path}/backups/`. A report is written to `{base_path}/migration-merge-*.json`.
+
+### Which Telegram login to keep
+
+A server signs in to one Telegram account. `--telegram` picks which one the merged server uses:
+
+- **`--telegram keep`** (default): the receiving server keeps its own login. From the incoming server, only channel and supergroup "already seen" ids come over, because Saved Messages and private-chat ids only make sense to the account that downloaded them. Incoming items keep their account stamp, so the metadata backfill won't fetch the wrong messages for them.
+- **`--telegram incoming`**: the merged server takes over the incoming server's login. Export with `--include-telegram-session` so the bundle carries the session file and its API id and hash. On import, the receiving server's session and `config.json` are backed up to `{base_path}/backups/telegram-session-pre-migration-*.session` and `config-pre-migration-*.json`, then replaced. The incoming login's seen ids all come over, and the receiving server's own Saved Messages and private-chat ids are dropped. Its own items are stamped with its old account, so the backfill skips them.
+
+`--include-telegram-session` puts a live Telegram login in the bundle: anyone with the bundle can use that account. Keep it private, delete it after the import, and don't run both servers on the same session afterwards. Telegram may sign one of them out.
+
+`--telegram incoming` also works for an import into an empty server, to move the login together with the library.

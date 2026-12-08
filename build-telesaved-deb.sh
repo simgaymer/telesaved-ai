@@ -563,11 +563,12 @@ REPAIR_HELPER
 
     cat > "$package_root/usr/local/sbin/telesaved-migrate" <<'MIGRATE_HELPER'
 #!/usr/bin/env bash
-# Move a TeleSaved library, with its files and data, to a new server.
+# Move a TeleSaved library, with its files and data, to a new server or merge it into a running one.
 #   sudo telesaved-migrate check [--out FOLDER]
-#   sudo telesaved-migrate export FOLDER            (on the old server)
+#   sudo telesaved-migrate export FOLDER [--include-telegram-session]   (on the old server)
 #   sudo telesaved-migrate verify FOLDER            (on the new server, after copying FOLDER)
-#   sudo telesaved-migrate import FOLDER [--map-user OLD=NEW ...] [--skip-users] [--move]
+#   sudo telesaved-migrate import FOLDER [--merge] [--telegram keep|incoming]
+#                                 [--map-user OLD=NEW ...] [--skip-users] [--move]
 # export and import stop the service while they run and start it again afterwards.
 set -Eeuo pipefail
 
