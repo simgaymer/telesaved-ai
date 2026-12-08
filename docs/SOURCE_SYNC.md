@@ -45,4 +45,4 @@ tag_mappings.json         user-edited AI tag mappings (runtime config)
 
 ## Working branch
 
-Active development is on `agent/restore-telesaved-source`. Merge to `main` for releases.
+`main` is the working branch. Changes land on it through squash-merged pull requests, and releases are tagged from it as `vX.Y.Z`.
