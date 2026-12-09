@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.7.2 — Export to NFS shares
 
 - **Fixed:** `telesaved-migrate export` to an NFS share with `root_squash` no longer crashes with a `PermissionError` traceback. When it cannot make the bundle folder private, it uses the folder only if the folder is already private. Otherwise it stops before writing anything and says how to fix it.
 

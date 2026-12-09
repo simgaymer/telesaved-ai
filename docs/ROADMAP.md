@@ -34,6 +34,7 @@ Completed bundle roadmap:
 | 4.6.1 | Move a library to a new server (`telesaved-migrate`); NudeNet signals and audio language kept across saves |
 | 4.7.0 | Merge a library into a running server (`telesaved-migrate import --merge`), with a choice of Telegram login |
 | 4.7.1 | Man pages for the service and every command; releases published to a self-hosted APT repository |
+| 4.7.2 | `telesaved-migrate export` stops with a clear message, not a crash, on NFS shares with root_squash |
 
 Recommended next priorities:
 
