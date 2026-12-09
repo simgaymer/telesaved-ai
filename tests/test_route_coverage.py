@@ -205,6 +205,7 @@ EXPECTED = {
     # sources
     ('GET', '/api/sources'): 'sources.manage',
     ('POST', '/api/sources'): 'sources.manage',
+    ('POST', '/api/sources/retry'): 'sources.manage',
     # storage
     ('GET', '/api/storage'): 'library.view',
     # tags

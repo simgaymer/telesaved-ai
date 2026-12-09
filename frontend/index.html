@@ -2698,6 +2698,11 @@
     const [picking, setPicking] = useState(false);
     const [query, setQuery] = useState("");
     const [manual, setManual] = useState("");
+    // Per-source Telegram resolve state: automatic attempts are capped per service run.
+    const [resolve, setResolve] = useState({});
+    const [flood, setFlood] = useState(null);
+    const [maxAttempts, setMaxAttempts] = useState(5);
+    const [retrying, setRetrying] = useState("");
     const [runCounts, setRunCounts] = useState({});
     const [running, setRunning] = useState("");
     const [metaLimit, setMetaLimit] = useState(DEFAULT_BACKFILL_MESSAGES);
@@ -2722,11 +2727,31 @@
         setSaved(profs); setDraft(profs);
         setDialogs(r.dialogs || []);
         setDialogError(r.error || "");
+        applyResolve(r);
       } catch (e) { onToast(e.message, "error"); }
       setLoading(false);
       loadStatus();
     }
     useEffect(() => { load(); }, []);
+
+    function applyResolve(r, merge = false) {
+      if (!r) return;
+      if (r.resolve_status) setResolve(s => merge ? { ...s, ...r.resolve_status } : r.resolve_status);
+      if (r.flood_wait) setFlood(r.flood_wait);
+      if (r.max_resolve_attempts) setMaxAttempts(r.max_resolve_attempts);
+    }
+    async function retrySource(ref) {
+      setRetrying(ref);
+      try {
+        const r = await api("/api/sources/retry", { method: "POST", body: JSON.stringify({ ref }) });
+        applyResolve(r, true);
+        onToast(`Connected to ${r.title || ref}`);
+      } catch (e) {
+        onToast(e.message, "error");
+        try { const r = await api("/api/sources"); applyResolve(r); } catch (_) {}
+      }
+      setRetrying("");
+    }
 
     function update(ref, patch) { setDraft(d => ({ ...d, [ref]: { ...d[ref], ...patch, ref } })); }
     function addSource(ref, title) {
@@ -2753,6 +2778,7 @@
         const r = await api("/api/sources", { method: "POST", body: JSON.stringify({ profiles: Object.values(draft) }) });
         const profs = r.profiles || {};
         setSaved(profs); setDraft(profs);
+        applyResolve(r);
         onToast("Source settings saved");
         loadStatus();
       } catch (e) { onToast(e.message, "error"); }
@@ -2866,6 +2892,10 @@
           const stats = pipelines[ref.toLowerCase()];
           const blocked = p.enabled === false ? "This source is paused" : p.download_videos === false ? "Downloading is off for this source" : "";
           const unsavedHere = isNew || JSON.stringify(saved[ref]) !== JSON.stringify(p);
+          const rs = resolve[ref] || {};
+          const rsLabel = rs.state === "capped" ? `stopped after ${rs.attempts} tries`
+            : rs.state === "flood_wait" ? `Telegram limit: wait ${rs.retry_after}s`
+            : rs.state === "failing" ? `can't connect (${rs.attempts}/${rs.max_attempts || maxAttempts})` : "";
           return (
             <div key={ref} style={{border:"1px solid var(--border)",borderRadius:"var(--radius)",marginBottom:10,background:open ? "var(--panel-2)" : "transparent"}}>
               <div onClick={() => setExpanded(open ? null : ref)} style={{display:"flex",alignItems:"center",gap:12,padding:"10px 14px",cursor:"pointer"}}>
@@ -2874,12 +2904,28 @@
                   <div style={{fontWeight:600}}>{p.title || ref} {isNew && <span className="chip chip-orange" style={{marginLeft:6}}>new, unsaved</span>}</div>
                   <div style={{fontSize:12,color:"var(--muted)"}}>{ref} · {sourceRulesSummary(p)}{stats ? ` · ${stats.videos} videos` : ""}</div>
                 </div>
+                {rsLabel && <span className={`pill ${rs.state === "failing" ? "pill-orange" : "pill-red"}`} title={rs.last_error || ""}>{rsLabel}</span>}
                 <span className={`pill ${p.enabled !== false ? "pill-green" : "pill-red"}`}>{p.enabled !== false ? "active" : "paused"}</span>
                 <span style={{color:"var(--muted)"}}>{open ? "▾" : "▸"}</span>
               </div>
 
               {open && (
                 <div style={{padding:"0 14px 14px"}}>
+                  {rsLabel && !isNew && (
+                    <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",padding:"8px 10px",margin:"4px 0 6px",border:"1px solid var(--border)",borderRadius:"var(--radius)",fontSize:12.5}}>
+                      <div style={{flex:1,minWidth:220}}>
+                        {rs.state === "capped" && <>TeleSaved couldn't reach this conversation after {rs.attempts} tries and has stopped trying on its own until the service restarts, so it can't trip Telegram's rate limit.</>}
+                        {rs.state === "failing" && <>TeleSaved couldn't reach this conversation. It tries on its own at most {rs.max_attempts || maxAttempts} times per service run, with growing pauses between tries.</>}
+                        {rs.state === "flood_wait" && <>Telegram asked TeleSaved to slow down. Nothing is retried, not even by hand, for {rs.retry_after} more seconds.</>}
+                        {rs.last_error && <div style={{color:"var(--muted)",marginTop:3}}>Last error: {rs.last_error}</div>}
+                      </div>
+                      <button className="btn btn-secondary btn-sm" onClick={() => retrySource(ref)}
+                        disabled={retrying === ref || rs.state === "flood_wait"}
+                        title="Try to reach this conversation once now. This resets its automatic try count.">
+                        {retrying === ref ? "Retrying…" : "↻ Retry now"}
+                      </button>
+                    </div>
+                  )}
                   <div style={sectionLabel}>What to download</div>
                   <div style={{display:"flex",flexWrap:"wrap",gap:"8px 18px",marginBottom:10}}>
                     {check(ref, "enabled", "Source active", "Off pauses this source completely")}
