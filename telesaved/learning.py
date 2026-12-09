@@ -226,6 +226,64 @@ def active_models(models):
     return {tag: m for tag, m in (models or {}).items() if float(m.get("share") or 0) > 0 and m.get("coef")}
 
 
+# ── Phase 4: proposals reviewed in Review Studio (CAP-7, CAP-8) ──────────────
+
+DIRECTIONS = ("add", "remove")
+
+
+def _person_target(source):
+    """1 or 0 for a person's label, None for ai_inferred or no label."""
+    return LABEL_TARGETS[source][0] if source in LABEL_TARGETS else None
+
+
+def tag_proposals(tag, model, paths, *, ai_tags, overrides, embeddings, prompt_scores, labels):
+    """The tag changes this tag's model proposes: [{path, tag, direction, score, prompt_score,
+    learned_score}], nearest the threshold first.
+
+    Only changes the learning makes: the prompt-only decision agrees with the video's AI tags and
+    the blended decision doesn't. A difference from anything else (a threshold not yet applied, a
+    rule) isn't the model's to propose. Never proposes for a manually overridden video, a video
+    without an embedding or prompt score, or against a person's label on that tag.
+    """
+    share = float((model or {}).get("share") or 0.0)
+    if share <= 0 or not (model or {}).get("coef"):
+        return []
+    T = float(model["threshold"])
+    dims = len(model["mean"])
+    out = []
+    for path in paths:
+        if overrides.get(path):
+            continue
+        vec = embeddings.get(path)
+        ps = prompt_scores.get(path)
+        if vec is None or len(vec) != dims or ps is None:
+            continue
+        has = tag in (ai_tags.get(path) or [])
+        if (float(ps) >= T) != has:
+            continue
+        ls = learned_score(model, vec)
+        blended = min(max((1.0 - share) * float(ps) + share * ls, 0.0), SCORE_MAX)
+        if (blended >= T) == has:
+            continue
+        direction = "remove" if has else "add"
+        person = _person_target((labels.get(path) or {}).get(tag))
+        if person is not None and person == (1 if direction == "remove" else 0):
+            continue
+        out.append({"path": path, "tag": tag, "direction": direction, "score": round(blended, 6),
+                    "prompt_score": round(float(ps), 6), "learned_score": round(ls, 6)})
+    out.sort(key=lambda p: (abs(p["score"] - T), p["path"]))
+    return out
+
+
+def proposal_label(direction, approved, bulk):
+    """The label a decision on a proposal writes (learning-model.md).
+
+    Approving an add or rejecting a removal says the tag fits (confirmed); approving a removal or
+    rejecting an add says it doesn't (corrected). One by one counts fully, a batch at bulk weight."""
+    fits = (direction == "add") == bool(approved)
+    return ("bulk_" if bulk else "user_") + ("confirmed" if fits else "corrected")
+
+
 def summary(model):
     """What the studio shows for a tag's model, without the weights."""
     if not model:

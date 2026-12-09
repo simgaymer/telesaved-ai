@@ -64,6 +64,8 @@ EXPECTED = {
     ('POST', '/api/admin/reprocess-all'): 'system.admin',
     ('POST', '/api/admin/review/batch'): 'system.admin',
     ('GET', '/api/admin/review/studio'): 'system.admin',
+    ('GET', '/api/admin/review/proposals'): 'system.admin',
+    ('POST', '/api/admin/review/proposals/decide'): 'system.admin',
     ('GET', '/api/admin/scoring'): 'system.admin',
     ('POST', '/api/admin/scoring'): 'system.admin',
     ('POST', '/api/admin/scoring/reset'): 'system.admin',

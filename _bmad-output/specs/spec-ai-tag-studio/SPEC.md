@@ -100,6 +100,7 @@ The spec is complete when version **5.0.0** ships. That release carries Phase 4 
 
 - Minimum evidence before a tag's learned model gets a vote is 20 positive and 20 negative user labels. The team proposed this; you haven't confirmed it.
 - Existing route permissions are reused: `tags.manage` for tag edits, while scoring and reprocessing keep their current permissions.
-- Rejecting a proposed *removal* counts as a positive label for that tag. The team only discussed rejecting an add.
-- Approving a proposal applies through the same tag-save path as a manual edit, so the labels are written consistently.
+- Rejecting a proposed *removal* counts as a positive label for that tag. *(Confirmed 2026-12-09.)*
+- Approving a proposal applies through the same tag-save path as a manual edit, so the labels are written consistently and the video becomes person-decided. *(Confirmed 2026-12-09.)*
+- A batch rejection counts at the bulk weight, like a batch approval. *(Decided 2026-12-09.)*
 - Prompt edits are audit-logged, and each tag's prompts can be restored to their defaults.
