@@ -2665,7 +2665,7 @@ sem = _sources.sem
 def message_unique_id(message):                             return _sources.message_unique_id(message)
 def is_message_already_seen(message):                       return _sources.is_message_already_seen(message)
 def mark_message_seen(message):                             return _sources.mark_message_seen(message)
-async def resolve_video_source(ref):                        return await _sources.resolve_video_source(ref)
+async def resolve_video_source(ref, manual=False):          return await _sources.resolve_video_source(ref, manual=manual)
 async def list_dialog_sources(limit=250):                   return await _sources.list_dialog_sources(limit=limit)
 async def configured_source_peer_ids():                     return await _sources.configured_source_peer_ids()
 async def event_source_is_enabled(event):                   return await _sources.event_source_is_enabled(event)
@@ -7589,13 +7589,28 @@ async def api_sources_get(request):
         "profiles": profiles,
         "dialogs": dialogs,
         "error": error,
+        **source_resolve_payload(list(profiles.keys())),
     })
+def source_resolve_payload(refs):
+    return {
+        "resolve_status": _sources.source_resolve_status(refs),
+        "flood_wait": _sources.flood_wait_status(),
+        "max_resolve_attempts": _sources.MAX_AUTO_RESOLVE_ATTEMPTS,
+    }
+async def _manual_resolve_new_source(ref):
+    """Adding a source is a manual action: try it once now, bypassing the attempt cap."""
+    try:
+        await resolve_video_source(ref, manual=True)
+        logger.info("New source %s resolved", ref)
+    except Exception as e:
+        logger.warning("New source %s could not be resolved yet: %s", ref, e)
 @routes.post("/api/sources")
 async def api_sources_post(request):
     try:
         data = await request.json()
     except Exception:
         data = {}
+    before = {_sources.source_key(ref) for ref in get_source_profiles()}
     if "profiles" in data:
         profiles = save_source_profiles(data.get("profiles", []))
         sources = list(profiles.keys())
@@ -7603,7 +7618,39 @@ async def api_sources_post(request):
         sources = set_video_sources(data.get("sources", ["me"]))
         profiles = get_source_profiles()
     logger.info("Telegram video sources updated: %s", sources)
-    return web.json_response({"ok": True, "sources": sources, "profiles": profiles})
+    added = [ref for ref in profiles if _sources.source_key(ref) not in before]
+    for ref in added:
+        _sources.reset_source_resolve(ref)
+        if client is not None:
+            asyncio.create_task(_manual_resolve_new_source(ref))
+    return web.json_response({"ok": True, "sources": sources, "profiles": profiles,
+                              **source_resolve_payload(list(profiles.keys()))})
+@routes.post("/api/sources/retry")
+async def api_sources_retry(request):
+    """Retry now: a manual resolve of one source that bypasses the attempt cap and resets it."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    raw_ref = str(data.get("ref") or data.get("source_ref") or "").strip()
+    if not raw_ref:
+        return web.json_response({"ok": False, "error": "ref is required"}, status=400)
+    ref = normalize_source_ref(raw_ref) or "me"
+    if client is None:
+        return web.json_response({"ok": False, "error": "Telegram is not configured"}, status=409)
+    _actor = (auth_current_user(request) or {}).get("username") or "system"
+    append_audit_log(_actor, "sources.retry", ref)
+    try:
+        entity = await resolve_video_source(ref, manual=True)
+        title = await entity_title(entity, ref)
+        return web.json_response({"ok": True, "ref": ref, "title": title, **source_resolve_payload([ref])})
+    except _sources.SourceResolveSkipped as e:
+        return web.json_response({"ok": False, "ref": ref, "error": str(e), "retry_after": e.retry_after,
+                                  **source_resolve_payload([ref])},
+                                 status=429, headers={"Retry-After": str(max(1, e.retry_after))})
+    except Exception as e:
+        return web.json_response({"ok": False, "ref": ref, "error": str(e) or type(e).__name__,
+                                  **source_resolve_payload([ref])}, status=502)
 @routes.get("/api/jobs")
 async def api_jobs(request):
     return web.json_response({"ok": True, "jobs": job_summary()})
@@ -9255,6 +9302,13 @@ async def initial_sync():
     sources = enabled_video_sources()
     logger.info("Starting initial sync for sources: %s", sources)
     for source_ref in sources:
+        wait = _sources.flood_wait_remaining()
+        if wait > 0:
+            # Honour Telegram's FloodWait: stop the whole sync instead of moving on to the next
+            # source, which would be another request on the same rate-limited account.
+            logger.warning("Initial sync stopped: Telegram asked TeleSaved to wait %ss (FloodWait). "
+                           "Remaining sources sync after a restart or a backfill from the Sources page.", wait)
+            break
         try:
             entity = await resolve_video_source(source_ref)
             title = await entity_title(entity, source_ref)
@@ -9267,7 +9321,11 @@ async def initial_sync():
             async for msg in client.iter_messages(entity, limit=max_messages or None):
                 if message_matches_source_media_filter(msg, profile):
                     await process_message(msg, source_ref=source_ref, source_title=title)
+        except _sources.SourceResolveSkipped as e:
+            logger.warning("Initial sync skipped source %s: %s", source_ref, e)
         except Exception as e:
+            if _sources.note_flood_wait(e, source_ref) is not None:
+                continue   # the check at the top of the loop stops the sync
             logger.exception("Initial sync failed for source %s: %s", source_ref, e)
     logger.info("Initial sync complete")
 # ================= MAIN =================

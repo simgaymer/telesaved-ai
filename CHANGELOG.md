@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** TeleSaved no longer floods Telegram with source lookups. Before, every incoming message made it look up every configured source again. A source it could not reach was looked up on every message. That traffic could trip Telegram's rate limit for the whole account, so the owner could not even join a new group in the Telegram app.
+  - A source that resolves is remembered until the service restarts.
+  - A source that fails is tried automatically at most **5 times per service run**, with a growing pause between tries (30 s, doubling, up to 10 min). After the 5th failure TeleSaved stops trying it and logs one warning that says how to retry.
+  - A Telegram FloodWait is always honoured. Nothing is resolved until it has passed, not even a manual retry. The startup sync and the metadata backfill stop early instead of moving on to the next source.
+  - The Sources page shows when a source can't be reached, has hit the limit, or is waiting out a FloodWait. **Retry now** tries it once and resets its count. Adding a source and starting a backfill count as manual tries too. The API is `POST /api/sources/retry`, and `GET /api/sources` now returns `resolve_status` and `flood_wait`.
+
 ## 5.0.0 — AI Tag Studio complete: model proposals in Review Studio
 
 - **AI Tag Studio phase 4: model proposals in Review Studio.** This is the last phase of the AI Tag Studio spec.

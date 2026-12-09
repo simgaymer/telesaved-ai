@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import logging
 import re
+import time
 from datetime import datetime
 
 from telesaved import migration as _migration
@@ -68,17 +69,207 @@ def mark_message_seen(message):
     state_ids.add(message_unique_id(message))
 
 
-async def resolve_video_source(ref):
-    client = _client()
+# ---------------------------------------------------------------------------
+# Source resolve gate
+#
+# Resolving a source (get_entity on a @username, a t.me link or an invite) is a
+# Telegram request that counts against the account's flood limits. Telegram's
+# limits are per account, so a source that keeps failing to resolve can lock the
+# owner out of joining groups in their own Telegram app. Every resolve goes
+# through this gate:
+#
+# * a resolved entity is cached for the life of the process, so the live message
+#   handler no longer re-resolves every source on every incoming message;
+# * a failing source gets at most MAX_AUTO_RESOLVE_ATTEMPTS automatic attempts per
+#   process, spaced by an exponential backoff, then is skipped with one warning;
+# * a FloodWait from Telegram blocks every resolve, automatic or manual, until it
+#   has passed.
+#
+# A manual action (adding the source, Retry on the Sources page, a backfill the
+# user starts) bypasses the cap and resets that source's counter, but still
+# honours a FloodWait. Nothing here is persisted: a restart starts fresh.
+# ---------------------------------------------------------------------------
+MAX_AUTO_RESOLVE_ATTEMPTS = 5
+AUTO_RESOLVE_BACKOFF_SECONDS = 30   # wait after the 1st failure; doubles after each one
+AUTO_RESOLVE_BACKOFF_MAX_SECONDS = 600
+_SAVED_ALIASES = {"", "me", "saved", "saved messages", "self"}
+
+_resolve_state: dict = {}
+_entity_cache: dict = {}
+_resolve_locks: dict = {}
+_flood = {"until": 0.0, "seconds": 0, "ref": "", "error": ""}
+_clock = time.monotonic   # tests swap this for a fake clock
+
+
+class SourceResolveSkipped(RuntimeError):
+    """A resolve was not sent to Telegram. ``reason`` is capped, backoff or flood_wait."""
+
+    def __init__(self, message, reason, retry_after=0):
+        super().__init__(message)
+        self.reason = reason
+        self.retry_after = int(retry_after or 0)
+
+
+def source_key(ref):
     ref = str(ref or "").strip()
-    if not ref or ref.lower() in {"me", "saved", "saved messages", "self"}:
+    return "me" if ref.lower() in _SAVED_ALIASES else ref.lower()
+
+
+def flood_wait_seconds(exc):
+    """Seconds Telegram asked us to wait, if ``exc`` is a FloodWait-style error, else None."""
+    name = type(exc).__name__
+    seconds = getattr(exc, "seconds", None)
+    if seconds is not None and ("Flood" in name or "Wait" in name):
+        try:
+            return max(0, int(seconds))
+        except (TypeError, ValueError):
+            return None
+    match = re.search(r"FLOOD_(?:PREMIUM_)?WAIT_(\d+)", str(exc))
+    return int(match.group(1)) if match else None
+
+
+def note_flood_wait(exc, ref=""):
+    """Record a FloodWait from any Telegram call. Returns its seconds, or None if ``exc`` is not one."""
+    seconds = flood_wait_seconds(exc)
+    if seconds is None:
+        return None
+    until = _clock() + seconds
+    if until > _flood["until"]:
+        _flood.update(until=until, seconds=seconds, ref=str(ref or ""), error=str(exc))
+        logger.warning(
+            "Telegram asked TeleSaved to wait %ss (FloodWait%s). No source will be resolved until then, "
+            "including manual retries.", seconds, f" while resolving {ref}" if ref else "")
+    return seconds
+
+
+def flood_wait_remaining():
+    return max(0, int(round(_flood["until"] - _clock())))
+
+
+def _new_resolve_state(ref):
+    return {"ref": str(ref or ""), "attempts": 0, "skipped": 0, "ok": False, "last_error": "",
+            "last_attempt_at": "", "next_attempt_mono": 0.0, "warned": False, "last_manual": False}
+
+
+def reset_source_resolve(ref):
+    """Forget a source's attempts and cached entity, as a manual action does."""
+    key = source_key(ref)
+    _entity_cache.pop(key, None)
+    _resolve_state[key] = _new_resolve_state(ref)
+
+
+def reset_all_source_resolves():
+    """Process-start state. Used by tests; a service restart gets the same thing for free."""
+    _resolve_state.clear()
+    _entity_cache.clear()
+    _resolve_locks.clear()
+    _flood.update(until=0.0, seconds=0, ref="", error="")
+
+
+def _skip(st, message, reason, retry_after=0):
+    st["skipped"] += 1
+    raise SourceResolveSkipped(message, reason, retry_after)
+
+
+async def _get_entity(ref):
+    client = _client()
+    if client is None:
+        raise RuntimeError("Telegram is not configured")
+    ref = str(ref or "").strip()
+    if ref.lower() in _SAVED_ALIASES:
         return await client.get_entity("me")
-    try:
-        if re.fullmatch(r"-?\d+", ref):
-            return await client.get_entity(int(ref))
-    except Exception:
-        pass
+    if re.fullmatch(r"-?\d+", ref):
+        return await client.get_entity(int(ref))
     return await client.get_entity(ref)
+
+
+async def resolve_video_source(ref, manual=False):
+    """Resolve a source ref to a Telegram entity through the resolve gate (see above).
+
+    ``manual=True`` is for an action a person just took: it bypasses the attempt cap and the
+    backoff, and resets the source's counter. Every caller, manual or not, gets
+    SourceResolveSkipped while a FloodWait is in force.
+    """
+    key = source_key(ref)
+    if not manual and key in _entity_cache:
+        return _entity_cache[key]
+    lock = _resolve_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        if manual:
+            reset_source_resolve(ref)
+        elif key in _entity_cache:
+            return _entity_cache[key]
+        st = _resolve_state.setdefault(key, _new_resolve_state(ref))
+        wait = flood_wait_remaining()
+        if wait > 0:
+            _skip(st, f"Telegram asked TeleSaved to wait {wait}s more (FloodWait); not resolving {ref}",
+                  "flood_wait", wait)
+        if not manual:
+            if st["attempts"] >= MAX_AUTO_RESOLVE_ATTEMPTS:
+                _skip(st, f"Source {ref} reached {MAX_AUTO_RESOLVE_ATTEMPTS} automatic resolve attempts; "
+                          "use Retry on the Sources page or restart the service", "capped")
+            backoff = int(round(st["next_attempt_mono"] - _clock()))
+            if backoff > 0:
+                _skip(st, f"Source {ref} failed to resolve; next automatic attempt in {backoff}s",
+                      "backoff", backoff)
+        st["attempts"] += 1
+        st["last_manual"] = bool(manual)
+        st["last_attempt_at"] = datetime.now().isoformat(timespec="seconds")
+        try:
+            entity = await _get_entity(ref)
+        except Exception as e:
+            st["ok"] = False
+            st["last_error"] = str(e) or type(e).__name__
+            flood = note_flood_wait(e, ref)
+            delay = min(AUTO_RESOLVE_BACKOFF_MAX_SECONDS,
+                        AUTO_RESOLVE_BACKOFF_SECONDS * (2 ** max(0, st["attempts"] - 1)))
+            st["next_attempt_mono"] = _clock() + max(delay, flood or 0)
+            if st["attempts"] >= MAX_AUTO_RESOLVE_ATTEMPTS and not st["warned"]:
+                st["warned"] = True
+                logger.warning(
+                    "Source %s could not be resolved after %s attempts (last error: %s). TeleSaved has stopped "
+                    "trying it automatically until the service restarts, so it cannot run into Telegram's "
+                    "rate limit. To try again now, press Retry on the Sources page.",
+                    ref, st["attempts"], st["last_error"])
+            raise
+        st.update(ok=True, last_error="", warned=False, next_attempt_mono=0.0)
+        _entity_cache[key] = entity
+        return entity
+
+
+def source_resolve_status(refs=None):
+    """Per-source resolve state for the Sources page and API, keyed by the ref as given."""
+    wait = flood_wait_remaining()
+    out = {}
+    for ref in (refs if refs is not None else [s["ref"] for s in _resolve_state.values()]):
+        key = source_key(ref)
+        st = _resolve_state.get(key) or _new_resolve_state(ref)
+        if key in _entity_cache:
+            state = "ok"
+        elif st["attempts"] >= MAX_AUTO_RESOLVE_ATTEMPTS:
+            state = "capped"
+        elif st["attempts"]:
+            state = "failing"
+        else:
+            state = "pending"
+        if wait > 0 and state != "ok":
+            state = "flood_wait"
+        out[str(ref)] = {
+            "state": state,
+            "attempts": st["attempts"],
+            "max_attempts": MAX_AUTO_RESOLVE_ATTEMPTS,
+            "capped": st["attempts"] >= MAX_AUTO_RESOLVE_ATTEMPTS and key not in _entity_cache,
+            "last_error": st["last_error"],
+            "last_attempt_at": st["last_attempt_at"],
+            "retry_after": wait if state == "flood_wait" else max(0, int(round(st["next_attempt_mono"] - _clock()))),
+        }
+    return out
+
+
+def flood_wait_status():
+    wait = flood_wait_remaining()
+    return {"active": wait > 0, "retry_after": wait, "seconds": _flood["seconds"] if wait else 0,
+            "ref": _flood["ref"] if wait else ""}
 
 
 async def list_dialog_sources(limit=250):
@@ -130,6 +321,9 @@ async def configured_source_peer_ids():
         try:
             entity = await resolve_video_source(ref)
             peer_ids.add(str(utils.get_peer_id(entity)))
+        except SourceResolveSkipped as e:
+            # Runs for every incoming message: the gate already logged the cap or FloodWait once.
+            logger.debug("Skipping configured source %s: %s", ref, e)
         except Exception as e:
             logger.warning("Could not resolve configured source %s: %s", ref, e)
     return peer_ids
@@ -554,7 +748,8 @@ async def run_source_pipeline_job(job_id, source_ref, options=None):
         finish_job(job_id, "failed", "Telegram is not configured")
         return
     try:
-        entity = await resolve_video_source(source_ref)
+        # A person started this backfill: a manual resolve that bypasses the attempt cap.
+        entity = await resolve_video_source(source_ref, manual=True)
         title = await entity_title(entity, source_ref)
         profile = get_source_profile(source_ref, title)
         if not profile.get("pipeline_enabled", True):
@@ -580,7 +775,14 @@ async def run_source_pipeline_job(job_id, source_ref, options=None):
             candidates += 1
             await process_message(msg, source_ref=source_ref, source_title=title)
         finish_job(job_id, "complete", f"Pipeline complete. Scanned {scanned}; video candidates{candidates}.")
+    except SourceResolveSkipped as e:
+        logger.warning("Source pipeline for %s not started: %s", source_ref, e)
+        finish_job(job_id, "failed", str(e))
     except Exception as e:
+        flood = note_flood_wait(e, source_ref)
+        if flood is not None:
+            finish_job(job_id, "failed", f"Telegram asked TeleSaved to wait {flood}s (FloodWait); try again later")
+            return
         logger.exception("Source pipeline failed for %s: %s", source_ref, e)
         finish_job(job_id, "failed", str(e))
 
@@ -620,6 +822,7 @@ async def run_telegram_metadata_backfill_job(job_id, limit=500):
     updated = 0
     errors = 0
     skipped = 0
+    flood_stop = None
     entity_cache = {}
     for idx, (path, meta) in enumerate(candidates, start=1):
         await wait_job_if_paused(job_id)
@@ -647,10 +850,22 @@ async def run_telegram_metadata_backfill_job(job_id, limit=500):
             updated += 1
             if updated % 20 == 0:
                 save_state()
+        except SourceResolveSkipped as e:
+            if e.reason == "flood_wait":
+                flood_stop = e.retry_after
+                break
+            skipped += 1
         except Exception as e:
+            flood = note_flood_wait(e, source_ref)
+            if flood is not None:
+                flood_stop = flood
+                break
             errors += 1
             logger.warning("Telegram metadata backfill failed for %s: %s", path, e)
     save_state()
+    if flood_stop is not None:
+        finish_job(job_id, "complete_with_errors", f"Stopped early: Telegram asked TeleSaved to wait {flood_stop}s (FloodWait). Updated {updated}; skipped {skipped}; errors {errors}.")
+        return
     finish_job(job_id, "complete" if errors == 0 else "complete_with_errors", f"Metadata backfill complete. Updated {updated}; skipped {skipped}; errors {errors}.")
 
 
