@@ -69,6 +69,14 @@ The bundle holds users' password hashes, and with
 .B \-\-include\-telegram\-session
 a live Telegram login. Its folder is created readable by root only. Keep it
 private and delete it after the import.
+.PP
+On an NFS share with root_squash, root acts as an unprivileged user and may
+not change the permissions of a folder it does not own.
+.B export
+then accepts the folder only if it is already private, and otherwise stops
+with exit status 2. Name a folder that does not exist yet, so
+.B export
+creates it itself, or export to a local disk and copy the bundle across.
 .SH COMMANDS
 .TP
 .B check

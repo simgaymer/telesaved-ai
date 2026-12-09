@@ -285,6 +285,51 @@ def test_export_resumes_and_refuses_finished_bundle(source, tmp_path):
     assert mig.export_bundle(source, bundle, log=lambda *a: None)["videos"] == 2
 
 
+def _squash_chmod(monkeypatch, folder, before=None):
+    """Make chmod on folder fail as it does for root on an NFS share with root_squash."""
+    real_chmod = os.chmod
+
+    def fake_chmod(path, mode, *a, **k):
+        if os.path.abspath(path) == os.path.abspath(folder):
+            if before is not None:
+                real_chmod(path, before)
+            raise PermissionError(1, "Operation not permitted", path)
+        return real_chmod(path, mode, *a, **k)
+
+    monkeypatch.setattr(mig.os, "chmod", fake_chmod)
+
+
+def test_export_refuses_open_folder_it_cannot_make_private(source, tmp_path, monkeypatch, capsys):
+    bundle = tmp_path / "share"
+    bundle.mkdir()
+    if os.name == "posix":
+        os.chmod(bundle, 0o777)
+    _squash_chmod(monkeypatch, bundle)
+    with pytest.raises(mig.MigrationError, match="Cannot make .* private .*root_squash"):
+        mig.export_bundle(source, str(bundle), log=lambda *a: None)
+    assert list(bundle.iterdir()) == []  # nothing written into the open folder
+    assert mig.main(["--app-dir", source.app_dir, "export", str(bundle)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("Stopped: Cannot make") and "Traceback" not in err
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX folder modes")
+def test_export_accepts_private_folder_it_cannot_chmod(source, tmp_path, monkeypatch):
+    bundle = tmp_path / "share"
+    bundle.mkdir()
+    _squash_chmod(monkeypatch, bundle, before=0o700)
+    assert mig.export_bundle(source, str(bundle), log=lambda *a: None)["videos"] == 2
+
+
+def test_export_reports_folder_it_cannot_create(source, tmp_path, monkeypatch):
+    def denied(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(mig.os, "makedirs", denied)
+    with pytest.raises(mig.MigrationError, match="Cannot create .*Permission denied"):
+        mig.export_bundle(source, str(tmp_path / "new"), log=lambda *a: None)
+
+
 def test_cli_round_trip(source, target, tmp_path, capsys):
     bundle = str(tmp_path / "bundle")
     assert mig.main(["--app-dir", source.app_dir, "check"]) == 0

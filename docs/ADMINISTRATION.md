@@ -201,6 +201,12 @@ TeleSaved stops while the export runs and starts again afterwards. Anything down
 
 The bundle holds your users' password hashes, so keep it private. Its folder is created readable by root only.
 
+**Exporting to an NFS share.** Most NFS servers map root to an unprivileged user (`root_squash`), so the export may not be allowed to lock down a folder that someone else owns. It then uses the folder only if the folder is already private. Otherwise it stops with "Cannot make … private" before writing anything. To fix it, do one of these:
+
+- Name a folder that doesn't exist yet, inside one the mapped user can write to. The export creates it and owns it.
+- On the file server, give the folder to the mapped user and make it private, for example `chown nobody:nogroup` and `chmod 700`.
+- Export to a local disk and copy the bundle across with `rsync -a`.
+
 ### 3. Copy and verify
 
 Copy the whole bundle folder to the new server, for example with `rsync -a`. Then, on the new server:

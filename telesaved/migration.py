@@ -439,6 +439,42 @@ def _sqlite_snapshot(src, dst):
 
 # ── Export ────────────────────────────────────────────────────────────────────────────────────
 
+_BUNDLE_FOLDER_HELP = (
+    "On an NFS share root is usually mapped to an unprivileged user (root_squash), which may not "
+    "own the folder. Name a folder that does not exist yet in a place that user can write, so the "
+    "export creates it itself; or, on the file server, give the folder to that user and make it "
+    "private (for example chown nobody:nogroup and chmod 700); or export to a local disk and copy "
+    "the bundle across."
+)
+
+
+def _prepare_bundle_folder(bundle):
+    """Create the bundle folder, make it private and mark it incomplete.
+
+    The bundle holds the library database, account password hashes and, optionally, the
+    Telegram login, so it must not be open to other users. Where this process may not change
+    the folder's permissions (typically an NFS share with root_squash, where root acts as an
+    unprivileged user that does not own the folder) a folder that is already private is
+    accepted; one that others can open is refused rather than filled.
+    """
+    try:
+        os.makedirs(bundle, exist_ok=True)
+    except PermissionError as e:
+        raise MigrationError(f"Cannot create {bundle}: {e.strerror}. {_BUNDLE_FOLDER_HELP}") from None
+    try:
+        os.chmod(bundle, 0o700)
+    except PermissionError:
+        mode = os.stat(bundle).st_mode & 0o777
+        if mode & 0o077:
+            raise MigrationError(
+                f"Cannot make {bundle} private (mode {mode:03o}): this user may not change its "
+                f"permissions, and other users can open it. {_BUNDLE_FOLDER_HELP}") from None
+    try:
+        with open(os.path.join(bundle, INCOMPLETE_MARKER), "w", encoding="utf-8") as f:
+            f.write(now_stamp())
+    except PermissionError as e:
+        raise MigrationError(f"Cannot write to {bundle}: {e.strerror}. {_BUNDLE_FOLDER_HELP}") from None
+
 def export_bundle(server, out_dir, *, skip_absolute=False, include_telegram_session=False, log=print):
     """Write a self-contained migration bundle to out_dir. Run with the service stopped.
 
@@ -456,10 +492,7 @@ def export_bundle(server, out_dir, *, skip_absolute=False, include_telegram_sess
     bundle = os.path.abspath(out_dir)
     if os.path.exists(os.path.join(bundle, MANIFEST_NAME)) and not os.path.exists(os.path.join(bundle, INCOMPLETE_MARKER)):
         raise MigrationError(f"{bundle} already holds a finished bundle. Choose an empty folder.")
-    os.makedirs(bundle, exist_ok=True)
-    os.chmod(bundle, 0o700)
-    with open(os.path.join(bundle, INCOMPLETE_MARKER), "w", encoding="utf-8") as f:
-        f.write(now_stamp())
+    _prepare_bundle_folder(bundle)
     data_dir = os.path.join(bundle, "data")
     media_dir = os.path.join(bundle, "media")
     skipped = set(report["unsafe"]) if skip_absolute else set()
