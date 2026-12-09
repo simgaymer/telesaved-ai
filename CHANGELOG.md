@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.0.1 — Stop flooding Telegram with source lookups
 
 - **Fixed:** TeleSaved no longer floods Telegram with source lookups. Before, every incoming message made it look up every configured source again. A source it could not reach was looked up on every message. That traffic could trip Telegram's rate limit for the whole account, so the owner could not even join a new group in the Telegram app.
   - A source that resolves is remembered until the service restarts.
