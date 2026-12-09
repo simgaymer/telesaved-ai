@@ -14,7 +14,7 @@ The input is the stored per-video CLIP embedding (`embeddings_store`). Videos wi
 | `bulk_confirmed` *(new)* | Kept or approved as part of a batch (batch proposals, Review Studio batch Accept) | positive | bulk weight, 0.5–0.67, default 0.6 |
 | `bulk_added` *(new)* | Added by a batch tag action | positive | bulk weight |
 | `bulk_corrected` *(new)* | Removed by a batch tag action | negative | bulk weight |
-| proposal rejected *(new)* | Person rejected a proposed add, or kept a tag a proposal wanted to remove | negative for a rejected add; positive for a rejected removal *(proposed)* | 1.0 |
+| proposal rejected *(new)* | Person rejected a proposed add, or kept a tag a proposal wanted to remove | negative for a rejected add; positive for a rejected removal | 1.0 one by one; bulk weight in a batch |
 | `ai_inferred` | AI's own decision | **never used** | — |
 
 A video with a manual override supplies labels for training but never receives proposals.
@@ -37,7 +37,8 @@ A video with a manual override supplies labels for training but never receives p
 - A proposal is keyed by video, tag, direction (add or remove), blended score and model version.
 - A proposal is created when the blended selection differs from the video's current tags, the video has no manual override, and the requester's grants allow access to it.
 - A retrain replaces every pending proposal from an older model version.
-- *Proposed:* approving applies through the same tag-save path as a manual edit, so the labels are written consistently. A single approval writes `user_confirmed`; a batch approval writes `bulk_confirmed`.
+- Approving applies through the same tag-save path as a manual edit, so the video gets a manual override and never receives proposals again. A single approval writes `user_confirmed`; a batch approval writes `bulk_confirmed`.
+- Rejecting writes a negative label for a rejected add and a positive one for a rejected removal: at full weight one by one, at the bulk weight in a batch.
 
 ## Implementation choices (Phase 3, release 4.6.0)
 

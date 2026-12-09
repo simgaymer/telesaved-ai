@@ -2976,12 +2976,134 @@
     "General Review": "Flagged for a general check.",
   };
   const PRIORITY_CHIP = { Critical: "chip-red", High: "chip-orange", Medium: "chip-orange", Low: "chip-muted" };
+  const PROPOSAL_CATEGORY = "Model proposal";
+
+  // AI Tag Studio phase 4: what a retrain proposes, grouped per tag and direction. Nothing changes a
+  // video's tags until a person approves. One decision counts fully as training evidence; deciding
+  // several at once counts at the bulk weight.
+  function ModelProposals({ onToast, onChanged }) {
+    const [data, setData] = useState(null);
+    const [unticked, setUnticked] = useState(() => new Set());
+    const [open, setOpen] = useState(() => new Set());
+    const [busy, setBusy] = useState("");
+    const [confirm, setConfirm] = useState(null);
+
+    async function load() {
+      try { setData(await api("/api/admin/review/proposals")); } catch (e) { onToast(e.message, "error"); }
+    }
+    useEffect(() => { load(); }, []);
+
+    async function decide(ids, decision, key) {
+      if (!ids.length) return;
+      setBusy(key); setConfirm(null);
+      try {
+        const r = await api("/api/admin/review/proposals/decide", { method: "POST", body: JSON.stringify({ ids, decision }) });
+        setData(r.proposals);
+        const verb = decision === "approve" ? "Approved" : "Rejected";
+        onToast(`${verb} ${r.applied}${r.bulk ? " (batch)" : ""}${r.stale ? ` · ${r.stale} no longer applied` : ""}`);
+        onChanged && onChanged();
+      } catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+    function toggle(set, setter, value) {
+      const next = new Set(set);
+      next.has(value) ? next.delete(value) : next.add(value);
+      setter(next);
+    }
+
+    const hint = { fontSize:12, color:"var(--muted)", lineHeight:1.6 };
+    if (!data) return <div style={hint}>Loading proposals…</div>;
+    if (!data.groups.length) return (
+      <div className="empty"><div className="empty-icon">✓</div>
+        <div className="empty-title">No model proposals</div>
+        <div style={hint}>Retrain on AI Tag Studio → Learning to get proposals from tags whose model beats the prompts.</div></div>
+    );
+    return (
+      <div style={{display:"grid",gap:14,maxWidth:980}}>
+        {confirm && <ConfirmModal message={confirm.message} confirmLabel={confirm.label} confirmClass={confirm.cls}
+                                  onConfirm={() => decide(confirm.ids, confirm.decision, confirm.key)} onCancel={() => setConfirm(null)} />}
+        <div style={hint}>
+          From model v{data.model_version}. Each group is one tag and one direction, closest to the threshold first.
+          <b> Approve</b> applies the change like a manual edit, so the video's tags become person-decided. <b>Reject</b> leaves the tags as they are.
+          Every decision trains the next model. One at a time counts fully; several at once count at the bulk weight ({data.bulk_weight}).
+          Untick videos to leave them out of a group decision.
+        </div>
+        {data.groups.map(g => {
+          const key = `${g.tag}|${g.direction}`;
+          const ticked = g.items.filter(i => !unticked.has(i.id)).map(i => i.id);
+          const isOpen = open.has(key);
+          const shown = isOpen ? g.items : g.items.slice(0, 12);
+          const add = g.direction === "add";
+          const color = add ? "var(--accent)" : "var(--danger)";
+          const what = `${add ? "add" : "remove"} ${g.tag} ${add ? "to" : "from"} ${ticked.length} video${ticked.length !== 1 ? "s" : ""}`;
+          return (
+            <div key={key} style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:14,borderLeft:`3px solid ${color}`}}>
+              <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginBottom:8}}>
+                <span style={{fontWeight:700}}>{g.tag}</span>
+                <span className={"chip " + (add ? "chip-green" : "chip-red")}>{add ? "add" : "remove"}</span>
+                <span style={hint}>{g.count} video{g.count !== 1 ? "s" : ""} · threshold {g.threshold}</span>
+                <div style={{flex:1}} />
+                <button className="btn btn-secondary btn-sm" onClick={() => {
+                  const next = new Set(unticked);
+                  const all = g.items.every(i => !next.has(i.id));
+                  g.items.forEach(i => all ? next.add(i.id) : next.delete(i.id));
+                  setUnticked(next);
+                }}>{g.items.every(i => !unticked.has(i.id)) ? "Untick all" : "Tick all"}</button>
+                <button className="btn btn-primary btn-sm" disabled={!ticked.length || !!busy}
+                        onClick={() => setConfirm({ ids: ticked, decision: "approve", key: key + "|a", label: "Approve", cls: "btn-primary",
+                                                    message: `Approve: ${what}? Their tags become person-decided.` })}>
+                  {busy === key + "|a" ? "Approving…" : `Approve ${ticked.length}`}
+                </button>
+                <button className="btn btn-secondary btn-sm" disabled={!ticked.length || !!busy}
+                        onClick={() => setConfirm({ ids: ticked, decision: "reject", key: key + "|r", label: "Reject", cls: "btn-warning",
+                                                    message: `Reject: don't ${what}? Their tags stay as they are, and the model learns from it.` })}>
+                  {busy === key + "|r" ? "Rejecting…" : `Reject ${ticked.length}`}
+                </button>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(150px,1fr))",gap:10}}>
+                {shown.map(i => {
+                  const on = !unticked.has(i.id);
+                  return (
+                    <div key={i.id} style={{background:"var(--panel)",borderRadius:"var(--radius)",overflow:"hidden",opacity:on ? 1 : .45}}>
+                      <a href={"#/item/" + encodeURIComponent(i.path)} title={i.filename} style={{display:"block"}}>
+                        <img src={i.thumb_url} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }}
+                             style={{width:"100%",aspectRatio:"16/9",objectFit:"cover",display:"block",background:"#0a0e14"}} />
+                      </a>
+                      <div style={{padding:"6px 8px",fontSize:12}}>
+                        <label style={{display:"flex",gap:6,alignItems:"center",cursor:"pointer"}}>
+                          <input type="checkbox" checked={on} onChange={() => toggle(unticked, setUnticked, i.id)} />
+                          <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{i.filename}</span>
+                        </label>
+                        <div style={{...hint,fontVariantNumeric:"tabular-nums"}} title={`Prompts ${i.prompt_score.toFixed(3)} · learned ${i.learned_score.toFixed(3)}`}>
+                          score <b style={{color}}>{i.score.toFixed(3)}</b> · prompts {i.prompt_score.toFixed(3)}
+                        </div>
+                        <div style={{display:"flex",gap:4,marginTop:4}}>
+                          <button className="btn btn-primary btn-sm" style={{flex:1}} disabled={!!busy} onClick={() => decide([i.id], "approve", "one" + i.id)}>Approve</button>
+                          <button className="btn btn-secondary btn-sm" style={{flex:1}} disabled={!!busy} onClick={() => decide([i.id], "reject", "one" + i.id)}>Reject</button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {g.items.length > 12 && (
+                <button className="btn btn-secondary btn-sm" style={{marginTop:8}} onClick={() => toggle(open, setOpen, key)}>
+                  {isOpen ? "Show fewer" : `Show all ${g.items.length}`}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
 
   function AdminReviewStudio({ onToast, permissions }) {
     const [item, setItem] = useState(null);
     const [summary, setSummary] = useState(null);
     const [loading, setLoading] = useState(true);
     const [acting, setActing] = useState(false);
+    const [showProposals, setShowProposals] = useState(false);
 
     async function loadNext() {
       setLoading(true); setItem(null);
@@ -2989,7 +3111,8 @@
         const r = await api("/api/admin/review/studio");
         // Studio returns the whole prioritised queue; review it one item at a time.
         setItem((r.items || [])[0] || null);
-        setSummary({ count: r.count || 0, skipped: r.skipped_count || 0, categories: r.categories || {} });
+        setSummary({ count: r.count || 0, skipped: r.skipped_count || 0, categories: r.categories || {},
+                     proposals: (r.proposals && r.proposals.count) || 0 });
       } catch (e) { onToast(e.message, "error"); }
       setLoading(false);
     }
@@ -3022,17 +3145,25 @@
           <b> Accept</b> confirms the current tags are correct and locks them in so the AI won't change them;
           <b> Skip</b> leaves the tags as they are and hides the video from this queue.
         </div>
-        {summary && summary.count > 0 && (
+        {summary && (summary.count > 0 || summary.proposals > 0) && (
           <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:16,fontSize:12,alignItems:"center"}}>
             <span style={{fontWeight:600}}>{summary.count} to review{summary.skipped ? ` · ${summary.skipped} skipped` : ""}:</span>
-            {Object.entries(summary.categories).map(([c, n]) => <span key={c} className="chip chip-muted">{c} {n}</span>)}
+            {Object.entries(summary.categories).filter(([c]) => c !== PROPOSAL_CATEGORY)
+              .map(([c, n]) => <span key={c} className="chip chip-muted">{c} {n}</span>)}
+            {summary.proposals > 0 && (
+              <button className={"chip " + (showProposals ? "chip-green" : "chip-orange")} style={{cursor:"pointer",border:"none"}}
+                      title="Tag changes the learned model proposes" onClick={() => setShowProposals(!showProposals)}>
+                {PROPOSAL_CATEGORY} {summary.proposals} {showProposals ? "· back to queue" : "→"}
+              </button>
+            )}
           </div>
         )}
-        {loading && <div style={{color:"var(--muted)"}}>Loading…</div>}
-        {!loading && !item && (
+        {showProposals && <ModelProposals onToast={onToast} onChanged={loadNext} />}
+        {!showProposals && loading && <div style={{color:"var(--muted)"}}>Loading…</div>}
+        {!showProposals && !loading && !item && (
           <div className="empty"><div className="empty-icon">✓</div><div className="empty-title">All caught up — nothing to review</div></div>
         )}
-        {item && (
+        {!showProposals && item && (
           <div style={{maxWidth:720}}>
             <div style={{border:"1px solid var(--warning)",borderRadius:"var(--radius)",padding:12,marginBottom:14,background:"rgba(224,155,46,0.08)"}}>
               <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:6}}>
@@ -3486,7 +3617,7 @@
       try {
         const r = await api("/api/admin/tag-studio/learning/retrain", { method: "POST" });
         setData(r); onChanged();
-        onToast(`Model v${r.retrained.version} trained: ${r.retrained.active.length} tag${r.retrained.active.length !== 1 ? "s" : ""} now use learning`);
+        onToast(`Model v${r.retrained.version} trained: ${r.retrained.active.length} tag${r.retrained.active.length !== 1 ? "s" : ""} now use learning, ${r.retrained.proposals} proposed change${r.retrained.proposals !== 1 ? "s" : ""} to review`);
       } catch (e) { onToast(e.message, "error"); }
       setBusy("");
     }
@@ -3511,9 +3642,10 @@
             <div style={{fontWeight:600,marginBottom:6}}>Retrain</div>
             <div style={hint}>
               Trains a small model per tag on what people decided: tags they added, kept or removed, one by one or in bulk. The AI's own decisions are never used. Reads only stored data and takes seconds.
-              A tag's model gets a share of the score only when it beats the prompts on held-out decisions. The share is used for newly downloaded videos. Existing videos change only through reviewed proposals, which arrive with 5.0.0.
+              A tag's model gets a share of the score only when it beats the prompts on held-out decisions. The share is used for newly downloaded videos. Existing videos change only when a person approves a proposal in Review Studio.
               <br />{data.model_version ? <>Current model v{data.model_version}, trained {String(data.trained_at).replace("T", " ").slice(0, 16)}.</> : "No model trained yet."}
               {" "}{data.raw_scores} of {data.videos} videos have raw scores.
+              {data.pending_proposals > 0 && <>{" "}<a href="#/admin/review">{data.pending_proposals} proposed change{data.pending_proposals !== 1 ? "s" : ""} waiting in Review Studio →</a></>}
             </div>
             <div style={{marginTop:10}}><button className="btn btn-primary btn-sm" disabled={busy === "retrain" || data.running} onClick={retrain}>{busy === "retrain" ? "Training…" : "Retrain now"}</button></div>
           </div>

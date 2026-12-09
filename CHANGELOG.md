@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **AI Tag Studio phase 4: model proposals in Review Studio.** This is the last phase of the AI Tag Studio spec.
+  - Each retrain proposes the tag changes that learning alone would make to AI-decided videos. Review Studio shows them under **Model proposal**, grouped per tag and direction.
+  - You can approve or reject a whole group, unticking videos first, or decide one video at a time. Nothing changes a video's tags until a person approves.
+  - Approving works like a manual tag edit: the video's tags become person-decided.
+  - Every decision is training evidence for the next retrain. An approved add or a rejected removal counts as "has it"; an approved removal or a rejected add counts as "doesn't". One at a time counts fully, and a batch counts at the bulk weight.
+  - The next retrain replaces pending proposals. Proposals never touch a video a person decided, never go against a person's label, and are limited to sources the reviewer can access.
+  - Proposals live in a new `tag_proposals` table in the database. `telesaved-migrate` drops them for any video it leaves out, and a merge keeps the receiving server's.
+
 ## 4.7.2 — Export to NFS shares
 
 - **Fixed:** `telesaved-migrate export` to an NFS share with `root_squash` no longer crashes with a `PermissionError` traceback. When it cannot make the bundle folder private, it uses the folder only if the folder is already private. Otherwise it stops before writing anything and says how to fix it.

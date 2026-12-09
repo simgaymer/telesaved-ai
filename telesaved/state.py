@@ -200,6 +200,29 @@ def init_sqlite_db():
                 )
                 """
             )
+            # AI Tag Studio phase 4: tag changes a retrain proposes, reviewed in Review Studio.
+            # A retrain deletes the pending rows and writes its own; decided rows stay as history.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tag_proposals (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path          TEXT NOT NULL,
+                    tag           TEXT NOT NULL,
+                    direction     TEXT NOT NULL,
+                    score         REAL NOT NULL,
+                    prompt_score  REAL NOT NULL,
+                    learned_score REAL NOT NULL,
+                    model_version INTEGER NOT NULL,
+                    created_at    TEXT NOT NULL,
+                    status        TEXT NOT NULL DEFAULT 'pending',
+                    decided_at    TEXT,
+                    decided_by    TEXT
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tag_proposals_status ON tag_proposals(status, tag, direction)"
+            )
             conn.execute(
                 "INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)",
                 ("schema_version", str(SQLITE_SCHEMA_VERSION)),
@@ -658,6 +681,57 @@ def replace_learned_models(models, version, trained_at):
                 [(str(tag), int(version), json.dumps(model), str(trained_at)) for tag, model in models.items()],
             )
             conn.commit()
+
+
+PROPOSAL_COLUMNS = ("id", "path", "tag", "direction", "score", "prompt_score", "learned_score",
+                    "model_version", "created_at", "status", "decided_at", "decided_by")
+
+
+def replace_pending_proposals(proposals, version, created_at):
+    """Drop every pending proposal (older model versions included) and store this retrain's."""
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            conn.execute("BEGIN")
+            conn.execute("DELETE FROM tag_proposals WHERE status = 'pending'")
+            conn.executemany(
+                "INSERT INTO tag_proposals(path, tag, direction, score, prompt_score, learned_score, "
+                "model_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [(str(p["path"]), str(p["tag"]), str(p["direction"]), float(p["score"]),
+                  float(p["prompt_score"]), float(p["learned_score"]), int(version), str(created_at))
+                 for p in proposals],
+            )
+            conn.commit()
+
+
+def list_proposals(status="pending", ids=None):
+    """Proposals with this status, optionally only these ids, oldest first."""
+    sql = f"SELECT {', '.join(PROPOSAL_COLUMNS)} FROM tag_proposals WHERE status = ?"
+    params = [status]
+    if ids is not None:
+        ids = [int(i) for i in ids]
+        if not ids:
+            return []
+        sql += f" AND id IN ({', '.join('?' for _ in ids)})"
+        params += ids
+    with sqlite_connect() as conn:
+        rows = conn.execute(sql + " ORDER BY tag, direction, id", params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_proposal_status(decisions, decided_by, decided_at):
+    """decisions: {id: status}. Only pending rows change. Returns the number changed."""
+    changed = 0
+    with sqlite_lock:
+        with sqlite_connect() as conn:
+            for proposal_id, status in decisions.items():
+                cur = conn.execute(
+                    "UPDATE tag_proposals SET status = ?, decided_at = ?, decided_by = ? "
+                    "WHERE id = ? AND status = 'pending'",
+                    (str(status), str(decided_at), str(decided_by), int(proposal_id)),
+                )
+                changed += cur.rowcount
+            conn.commit()
+    return changed
 
 
 def write_legacy_state_snapshot(ids, hashes, tag_map, score_map, embedding_map, metadata_map):

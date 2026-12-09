@@ -7126,6 +7126,7 @@ def _learning_payload():
         "bulk_weight_range": [_learning.BULK_WEIGHT_MIN, _learning.BULK_WEIGHT_MAX],
         "min_positive": _learning.MIN_POSITIVE, "min_negative": _learning.MIN_NEGATIVE,
         "running": learning_retrain["running"], "raw_scores": len(raw_scores_store), "videos": len(tags),
+        "pending_proposals": len(_state.list_proposals("pending")),
         "tags": rows,
     }
 @routes.get("/api/admin/tag-studio/learning")
@@ -7161,8 +7162,10 @@ async def api_tag_studio_learning_retrain(request):
                 prompt_scores_for=_prompt_scores_for, thresholds=TAG_THRESHOLDS,
                 bulk_weight=learning["bulk_weight"], version=version, trained_at=trained_at)
             _state.replace_learned_models(models, version, trained_at)
-            return models
-        models = await asyncio.to_thread(_train)
+            proposals = _generate_tag_proposals(models)
+            _state.replace_pending_proposals(proposals, version, trained_at)
+            return models, proposals
+        models, proposals = await asyncio.to_thread(_train)
         learning["model_version"] = version
         learning["trained_at"] = trained_at
         save_settings()
@@ -7172,9 +7175,119 @@ async def api_tag_studio_learning_retrain(request):
     active = sorted(t for t, m in models.items() if m.get("status") == "active")
     _actor = (auth_current_user(request) or {}).get("username") or "system"
     append_audit_log(_actor, "tag.learning.retrain",
-                     f"model v{version}: {len(models)} tags trained, {len(active)} with a learned share")
+                     f"model v{version}: {len(models)} tags trained, {len(active)} with a learned share, "
+                     f"{len(proposals)} proposals")
     payload = await asyncio.to_thread(_learning_payload)
-    payload["retrained"] = {"version": version, "tags": len(models), "active": active}
+    payload["retrained"] = {"version": version, "tags": len(models), "active": active,
+                            "proposals": len(proposals)}
+    return web.json_response(payload)
+
+# ── AI Tag Studio, phase 4: proposals reviewed in Review Studio (CAP-7, CAP-8) ──
+# A retrain proposes; nothing changes a video's tags until a person approves. Approving goes through
+# the manual-edit path (the video becomes person-decided). Every decision writes a training label.
+PROPOSAL_CATEGORY = "Model proposal"
+def _generate_tag_proposals(models):
+    """Every proposal the active models make over the whole library. Grants apply when listing."""
+    overrides = feedback_data.get("manual_overrides", {})
+    labels = _library_labels()
+    paths = list(tags.keys())
+    out = []
+    for tag, model in _learning.active_models(models).items():
+        out += _learning.tag_proposals(tag, model, paths, ai_tags=tags, overrides=overrides,
+                                       embeddings=embeddings_store, prompt_scores=_prompt_scores_for(tag),
+                                       labels=labels)
+    return out
+def _proposal_still_applies(proposal):
+    """False once the video left the library, became person-decided, or no longer needs the change."""
+    path = proposal["path"]
+    if path not in tags or get_manual_override(path):
+        return False
+    has = proposal["tag"] in (tags.get(path) or [])
+    return has == (proposal["direction"] == "remove")
+def build_tag_proposals(user):
+    """Pending proposals the user may see, grouped per tag and direction, nearest the threshold first."""
+    groups = {}
+    for p in _state.list_proposals("pending"):
+        if not _proposal_still_applies(p) or not user_can_access_path(user, p["path"]):
+            continue
+        group = groups.setdefault((p["tag"], p["direction"]), {
+            "tag": p["tag"], "direction": p["direction"],
+            "threshold": TAG_THRESHOLDS.get(p["tag"]), "items": []})
+        group["items"].append({
+            "id": p["id"], "path": p["path"], "filename": short_name(p["path"]),
+            "thumb_url": f"/thumbs/{thumb_rel_path_for_file(p['path'])}",
+            "score": p["score"], "prompt_score": p["prompt_score"], "learned_score": p["learned_score"],
+            "model_version": p["model_version"]})
+    out = []
+    for key in sorted(groups):
+        group = groups[key]
+        threshold = float(group["threshold"] or 0)
+        group["items"].sort(key=lambda i: (abs(i["score"] - threshold), i["path"]))
+        group["count"] = len(group["items"])
+        out.append(group)
+    learning = get_learning_settings()
+    return {"ok": True, "category": PROPOSAL_CATEGORY, "model_version": int(learning.get("model_version") or 0),
+            "trained_at": learning.get("trained_at") or "", "bulk_weight": learning["bulk_weight"],
+            "count": sum(g["count"] for g in out), "groups": out}
+def decide_tag_proposals(ids, decision, user):
+    """Approve or reject pending proposals. More than one at once is a batch: its labels count at the
+    bulk weight. A proposal that no longer applies is marked stale and writes nothing."""
+    approved = decision == "approve"
+    actor = (user or {}).get("username") or "system"
+    rows = _state.list_proposals("pending", ids)
+    bulk = len(rows) > 1
+    statuses, applied, stale, denied = {}, 0, 0, 0
+    for p in rows:
+        path, tag = p["path"], p["tag"]
+        if not user_can_access_path(user, path):
+            denied += 1
+            continue
+        if not _proposal_still_applies(p):
+            statuses[p["id"]] = "stale"
+            stale += 1
+            continue
+        if approved:
+            original = list(tags.get(path, []))
+            set_manual_override(path, _tag_studio.tags_after_threshold(original, tag, p["direction"] == "add"),
+                                original)
+        write_tag_label(path, tag, _learning.proposal_label(p["direction"], approved, bulk))
+        statuses[p["id"]] = "approved" if approved else "rejected"
+        applied += 1
+    _state.set_proposal_status(statuses, actor, now_stamp())
+    if applied:
+        append_audit_log(actor, f"tag.proposals.{'approve' if approved else 'reject'}",
+                         f"{applied} proposals{' (batch)' if bulk else ''}; {stale} stale")
+    return {"ok": True, "decision": decision, "requested": len(ids), "applied": applied, "stale": stale,
+            "denied": denied, "not_found": len(ids) - len(rows), "bulk": bulk}
+@routes.get("/api/admin/review/proposals")
+async def api_review_proposals(request):
+    """Review Studio's "Model proposal" category: the last retrain's proposed tag changes (CAP-7)."""
+    user = auth_current_user(request)
+    return web.json_response(await asyncio.to_thread(build_tag_proposals, user))
+@routes.post("/api/admin/review/proposals/decide")
+async def api_review_proposals_decide(request):
+    """Approve or reject proposals by id. Each decision becomes training evidence (CAP-8)."""
+    data = await _studio_json(request)
+    decision = str(data.get("decision") or "")
+    if decision not in {"approve", "reject"}:
+        return _studio_error("decision must be approve or reject")
+    raw_ids = data.get("ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return _studio_error("ids must be a non-empty list")
+    try:
+        ids = sorted({int(i) for i in raw_ids})
+    except (TypeError, ValueError):
+        return _studio_error("ids must be numbers")
+    user = auth_current_user(request)
+    try:
+        result, job = await run_tracked_blocking_job(
+            "review", f"Model proposals: {decision}", decide_tag_proposals, ids, decision, user,
+            total=max(1, len(ids)), current=f"Model proposals: {decision}",
+            metadata={"action": f"proposals_{decision}", "count": len(ids)})
+    except Exception as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+    payload = attach_job_to_result(result, job)
+    payload["proposals"] = await asyncio.to_thread(build_tag_proposals, user)
     return web.json_response(payload)
 @routes.post("/api/admin/tag-studio/learning/settings")
 async def api_tag_studio_learning_settings(request):
@@ -8027,6 +8140,12 @@ async def api_admin_review_studio(request):
     include_skipped = request.query.get("include_skipped", "0") in {"1", "true", "yes"}
     category = request.query.get("category", "")
     result = await asyncio.to_thread(build_review_studio, limit, include_skipped, category)
+    # Model proposals are their own category, grouped per tag and direction (/api/admin/review/proposals).
+    proposals = await asyncio.to_thread(build_tag_proposals, auth_current_user(request))
+    result["proposals"] = {"count": proposals["count"], "groups": len(proposals["groups"]),
+                           "model_version": proposals["model_version"], "category": PROPOSAL_CATEGORY}
+    if proposals["count"]:
+        result["categories"][PROPOSAL_CATEGORY] = proposals["count"]
     return web.json_response(result)
 @routes.post("/api/admin/review/batch")
 async def api_admin_review_batch(request):

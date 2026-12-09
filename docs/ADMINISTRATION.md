@@ -49,10 +49,33 @@ One row per tag: videos carrying it (decided by the AI vs. set by a person), a c
 
 - A tag needs at least 20 "has it" and 20 "doesn't" decisions on videos with a stored embedding.
 - One decision in five is held out to check the model. The model gets a share of the score (at most 80 %) only when it beats the prompts on those held-out decisions. The share grows with the improvement.
-- The learned share applies to newly downloaded videos. Existing videos' tags don't change on retrain or on a full rescore; learning will reach them through reviewed proposals in Review Studio (5.0.0).
+- The learned share applies to newly downloaded videos. A retrain or a full rescore never changes an existing video's tags. Learning reaches existing videos only through proposals that a person approves in Review Studio; see below.
 - **Bulk decisions count as** sets the weight of a batch decision against a one-by-one decision, 0.5–0.67 (default 0.6). It takes effect at the next retrain.
 
 Retraining and bulk-weight changes are audit-logged.
+
+### Model proposals in Review Studio
+
+Each retrain compares, for every video, what the tags would be with learning to what they are now. Where learning alone would add or remove a tag, it proposes the change. Proposals appear in Review Studio under **Model proposal**, grouped per tag and direction, such as "Beach: add" or "Beach: remove". Each group lists the videos closest to the threshold first.
+
+A video never gets a proposal when:
+- a person set its tags (a manual override);
+- a person already said yes or no to that tag on it;
+- the difference comes from something other than learning, such as a threshold you haven't applied yet;
+- it has no stored embedding or prompt score.
+
+You only see proposals for sources you can access.
+
+- **Approve** applies the change the same way a manual tag edit does, so the video's tags become person-decided and it gets no further proposals.
+- **Reject** leaves the tags as they are.
+- Every decision is training evidence for the next retrain:
+  - an approved add or a rejected removal counts as "has it";
+  - an approved removal or a rejected add counts as "doesn't".
+- One proposal at a time counts fully. Approving or rejecting several at once counts at the bulk weight.
+- Untick any video in a group before approving or rejecting the rest.
+- The next retrain replaces every pending proposal. A proposal whose video changed in the meantime is marked stale and changes nothing.
+
+Approvals and rejections are audit-logged.
 
 ### Scoring
 
@@ -277,7 +300,7 @@ The receiving server's files are never overwritten. A derived file (thumbnail, f
 
 - **Settings:** tag weights, thresholds, prompts, tag details and source profiles are merged key by key; where both servers set the same key, the receiving server's value wins and the report lists it. Custom tags and sources are combined. Smart collections and automation rules are added; one whose id is already taken is added as `<id>-imported` with "(imported)" in its name. The download directory, privacy and learning settings stay the receiving server's.
 - **Manual overrides, suggestions, Trash, content checksums and the audit log** are combined. Audit entries from the other server are prefixed `[merged]`, and a `migration.merge` entry records the import. Trash items with a clashing id get a new one.
-- **Learned models** stay the receiving server's. The report reminds you to **Retrain now** on AI Tag Studio → Learning, so the models learn from both servers' decisions.
+- **Learned models and model proposals** stay the receiving server's. The incoming server's pending proposals aren't carried over. The report reminds you to **Retrain now** on AI Tag Studio → Learning, so the models learn from both servers' decisions.
 - **Accounts** are handled as in [Different usernames](#different-usernames).
 
 Before any data changes, the receiving server's data is backed up to `{base_path}/backups/`. A report is written to `{base_path}/migration-merge-*.json`.

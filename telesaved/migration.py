@@ -53,7 +53,8 @@ DERIVED_DIRS = ("thumbs", "previews", "scenes", "audio", "frames", "telegram_met
 DATA_FILES = ("settings.json", "feedback.json", "tag_mappings.json")
 # Every table column that holds a library path.
 VIDEO_PATH_COLUMNS = (("videos", "path"), ("video_tag_labels", "path"),
-                      ("video_raw_scores", "path"), ("tag_suggestions", "video_path"))
+                      ("video_raw_scores", "path"), ("tag_suggestions", "video_path"),
+                      ("tag_proposals", "path"))
 CHUNK = 1024 * 1024
 SAMPLE = 20
 
