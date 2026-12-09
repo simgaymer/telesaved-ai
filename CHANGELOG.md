@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.0.0 — AI Tag Studio complete: model proposals in Review Studio
 
 - **AI Tag Studio phase 4: model proposals in Review Studio.** This is the last phase of the AI Tag Studio spec.
   - Each retrain proposes the tag changes that learning alone would make to AI-decided videos. Review Studio shows them under **Model proposal**, grouped per tag and direction.

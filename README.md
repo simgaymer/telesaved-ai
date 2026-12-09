@@ -4,7 +4,7 @@ TeleSaved AI is a self-hosted Telegram video archiving, indexing, tagging, revie
 
 It downloads videos from selected Telegram sources, stores them in a local vault, generates thumbnails and previews, applies AI-assisted classification and tagging, supports semantic and granular search, and provides administrative tools for source management, cleanup, duplicates, transcripts, backups, user access control, and library maintenance.
 
-Current source version: **4.7.2 — Export to NFS shares**.
+Current source version: **5.0.0 — AI Tag Studio complete: model proposals in Review Studio**.
 
 > **Legal notice:** TeleSaved AI is a personal media archiving tool. Compliance with all applicable laws governing the downloading, possession, and use of content — including copyright, obscenity, and any other relevant statutes in your jurisdiction — is solely the responsibility of the user.
 
@@ -54,7 +54,7 @@ chmod +x build-telesaved-deb.sh
 ./build-telesaved-deb.sh
 
 # Install on target system
-sudo apt install ./dist/telesaved-ai_4.7.2_all.deb
+sudo apt install ./dist/telesaved-ai_5.0.0_all.deb
 ```
 
 After installation:
@@ -97,7 +97,7 @@ The `base_path` is where TeleSaved stores state, logs, thumbnails, previews, tra
 ```bash
 chmod +x build-telesaved-deb.sh
 ./build-telesaved-deb.sh
-sudo apt install ./dist/telesaved-ai_4.7.2_all.deb
+sudo apt install ./dist/telesaved-ai_5.0.0_all.deb
 ```
 
 The package creates a dedicated non-root `telesaved` system user, installs the Python venv on first install, and registers a systemd service.
