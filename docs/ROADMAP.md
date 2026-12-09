@@ -35,6 +35,7 @@ Completed bundle roadmap:
 | 4.7.0 | Merge a library into a running server (`telesaved-migrate import --merge`), with a choice of Telegram login |
 | 4.7.1 | Man pages for the service and every command; releases published to a self-hosted APT repository |
 | 4.7.2 | `telesaved-migrate export` stops with a clear message, not a crash, on NFS shares with root_squash |
+| 5.0.0 | AI Tag Studio, phase 4 (model proposals in Review Studio); the AI Tag Studio spec is complete |
 
 Recommended next priorities:
 

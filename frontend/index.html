@@ -901,7 +901,7 @@
       <div className="sidebar">
         <div className="brand">
           <div className="brand-badge">T</div>
-          <div><div className="brand-name">TeleSaved AI</div><div className="brand-ver">v4.7.2</div></div>
+          <div><div className="brand-name">TeleSaved AI</div><div className="brand-ver">v5.0.0</div></div>
         </div>
 
         <div className="nav-section">
@@ -934,7 +934,7 @@
         <div className="user-block">
           {currentUser && <div className="user-name">Signed in as <strong>{currentUser}</strong></div>}
           <a className="nav-item" href="https://github.com/simgaymer/telesaved-ai/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer" style={{fontSize:12,color:"var(--muted)"}}>
-            <span className="ni">📋</span>What's new in v4.7.2
+            <span className="ni">📋</span>What's new in v5.0.0
           </a>
           <button className="nav-item" style={{color:"var(--danger)"}} onClick={onLogout}>
             <span className="ni">🚪</span>Sign Out
@@ -3299,7 +3299,7 @@
             {line(`Learned from, in bulk (×${m.bulk_weight})`, `${m.evidence.bulk_positive} has it · ${m.evidence.bulk_negative} doesn't`)}
             {m.held_out > 0 && line(`Agreement on ${m.held_out} held-out decisions`, <>prompts {pctOrDash(m.agreement.prompt)} → with learning <b>{pctOrDash(m.agreement.blended)}</b></>)}
             {line("Share of the score", `${Math.round((m.share || 0) * 100)}%`)}
-            <div style={{...hint,marginTop:4}}>Model v{m.version}, trained {String(m.trained_at || "").replace("T", " ").slice(0, 16)}. Used for newly downloaded videos; existing videos change only through reviewed proposals (5.0.0).</div>
+            <div style={{...hint,marginTop:4}}>Model v{m.version}, trained {String(m.trained_at || "").replace("T", " ").slice(0, 16)}. Used for newly downloaded videos; existing videos change only through proposals approved in Review Studio.</div>
           </>
         ) : <div style={hint}>Not trained yet. Retrain from the <b>Learning</b> tab.</div>}
         {ev && (!m || ev.positive !== m.evidence.positive || ev.negative !== m.evidence.negative) && (
