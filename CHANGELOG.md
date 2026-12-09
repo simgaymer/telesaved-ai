@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** `telesaved-migrate export` to an NFS share with `root_squash` no longer crashes with a `PermissionError` traceback. When it cannot make the bundle folder private, it uses the folder only if the folder is already private. Otherwise it stops before writing anything and says how to fix it.
+
 ## 4.7.1 — Man pages
 
 - **Man pages.** The package installs section 8 man pages for the service and every command: `telesaved(8)`, `telesaved-telegram-login(8)`, `telesaved-repair-dependencies(8)` and `telesaved-migrate(8)`. They cover options, exit codes, files and every `TELESAVED_*` environment variable with its default. `contrib/apt-repo-sync` has `telesaved-apt-sync(8)`.
