@@ -409,6 +409,73 @@ def get_video_duration_seconds(video_path):
     except Exception as e:
         logger.warning("Failed to get duration for %s: %s", video_path, e)
         return 0.0
+# TeleSaved serves originals from /files/ and never transcodes, so whether a video shows a picture
+# is up to the viewer's browser. Telegram passes on whatever the sender uploaded: phone recordings
+# are often HEVC (H.265), which Firefox can't decode and Chrome only decodes with hardware support.
+# Those browsers then play the audio track with no picture. These helpers name the codec so the UI
+# can say so instead of showing a silent black box.
+VIDEO_CODEC_LABELS = {
+    "h264": "H.264", "hevc": "HEVC (H.265)", "av1": "AV1", "vp8": "VP8", "vp9": "VP9",
+    "mpeg4": "MPEG-4 Part 2", "mpeg2video": "MPEG-2", "mpeg1video": "MPEG-1", "theora": "Theora",
+    "wmv1": "WMV 7", "wmv2": "WMV 8", "wmv3": "WMV 9", "vc1": "VC-1", "prores": "ProRes",
+    "msmpeg4v2": "MS MPEG-4 v2", "msmpeg4v3": "MS MPEG-4 v3 (DivX 3)", "flv1": "Sorenson Spark",
+}
+# Decoded by every current desktop browser (8-bit 4:2:0 only, see classify_browser_video_support).
+BROWSER_SAFE_VIDEO_CODECS = {"h264", "vp8", "vp9", "av1"}
+_media_info_cache: dict = {}
+def classify_browser_video_support(video_codec, pix_fmt=""):
+    """'ok', 'limited' (some browsers only) or 'unsupported' for a video stream; 'none' without one."""
+    codec = str(video_codec or "").lower()
+    if not codec:
+        return "none"
+    if codec == "hevc":
+        return "limited"
+    if codec in BROWSER_SAFE_VIDEO_CODECS:
+        # 10-bit or 4:2:2/4:4:4 H.264 (Hi10P, from screen recorders and anime encodes) has no
+        # browser decoder; VP9/AV1 10-bit usually works but not everywhere.
+        fmt = str(pix_fmt or "").lower()
+        if fmt and fmt not in {"yuv420p", "yuvj420p", "nv12"}:
+            return "unsupported" if codec == "h264" else "limited"
+        return "ok"
+    return "unsupported"
+def probe_media_info(abs_path):
+    """ffprobe the first video and audio stream of a file. Cached per path, size and mtime."""
+    try:
+        st = os.stat(abs_path)
+        cache_key = (abs_path, st.st_size, int(st.st_mtime))
+    except OSError:
+        cache_key = None
+    if cache_key and cache_key in _media_info_cache:
+        return dict(_media_info_cache[cache_key])
+    cmd = ["ffprobe", "-v", "error",
+           "-show_entries", "stream=codec_type,codec_name,profile,width,height,pix_fmt:format=format_name",
+           "-of", "json", abs_path]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or result.stdout or "ffprobe failed").strip()[:300])
+    data = json.loads(result.stdout or "{}")
+    streams = data.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"
+                  and str(s.get("codec_name") or "").lower() not in {"mjpeg", "png", "bmp"}), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    video_codec = str((video or {}).get("codec_name") or "").lower()
+    pix_fmt = str((video or {}).get("pix_fmt") or "")
+    info = {
+        "container": str((data.get("format") or {}).get("format_name") or ""),
+        "video_codec": video_codec,
+        "video_codec_label": VIDEO_CODEC_LABELS.get(video_codec, video_codec.upper()) if video_codec else "",
+        "video_profile": str((video or {}).get("profile") or ""),
+        "pix_fmt": pix_fmt,
+        "width": int((video or {}).get("width") or 0),
+        "height": int((video or {}).get("height") or 0),
+        "audio_codec": str((audio or {}).get("codec_name") or "").lower(),
+        "browser_support": classify_browser_video_support(video_codec, pix_fmt),
+    }
+    if cache_key:
+        if len(_media_info_cache) > 2000:
+            _media_info_cache.clear()
+        _media_info_cache[cache_key] = dict(info)
+    return info
 def format_duration(seconds):
     try:
         seconds = int(round(float(seconds or 0)))
@@ -9053,6 +9120,24 @@ async def api_item_audio_get(request):
     if rel_path not in tags:
         return web.json_response({"ok": False, "error": "File not found in index"}, status=404)
     return web.json_response({"ok": True, "audio": audio_payload_for_path(rel_path)})
+@routes.get("/api/item/{path:.*}/media")
+async def api_item_media_info(request):
+    """Codec details of the original file, so players can explain audio-only playback."""
+    rel_path = request.match_info["path"]
+    denied = require_source_access_response(request, rel_path)
+    if denied:
+        return denied
+    if rel_path not in tags:
+        return web.json_response({"ok": False, "error": "File not found in index"}, status=404)
+    abs_path, _root = find_existing_file_with_root(rel_path)
+    if not abs_path:
+        return web.json_response({"ok": False, "error": "Video file not found on disk"}, status=404)
+    try:
+        info = await asyncio.to_thread(probe_media_info, abs_path)
+    except Exception as e:
+        logger.warning("Could not probe media info for %s: %s", rel_path, e)
+        return web.json_response({"ok": False, "error": "Could not read the video's codec (is ffprobe installed?)"}, status=500)
+    return web.json_response({"ok": True, "media": info})
 # Per-item in-flight lock — prevents duplicate concurrent Whisper/AI jobs on the same file.
 _audio_analyze_locks: dict = {}
 

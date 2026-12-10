@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** Review Studio no longer plays a video's sound over a silent black box without saying why. TeleSaved serves the original file and never converts it. Many phone recordings are HEVC (H.265), and Firefox, and Chrome without hardware HEVC support, can't decode that picture, so they play only the audio. Review Studio now detects when no picture decodes and says so, names the codec (for example "HEVC (H.265) 1920×1080"), and links the original for download. It also warns up front for codecs only some browsers decode, and shows the codec under every video.
+  - New `GET /api/item/{path}/media` returns the original's container, video and audio codec, size and pixel format from `ffprobe`, and a `browser_support` of `ok`, `limited`, `unsupported` or `none`. It needs `library.view` and the user's source grants, like the item itself.
+
 ## 5.0.1 — Stop flooding Telegram with source lookups
 
 - **Fixed:** TeleSaved no longer floods Telegram with source lookups. Before, every incoming message made it look up every configured source again. A source it could not reach was looked up on every message. That traffic could trip Telegram's rate limit for the whole account, so the owner could not even join a new group in the Telegram app.

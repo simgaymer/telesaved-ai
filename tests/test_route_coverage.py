@@ -153,6 +153,7 @@ EXPECTED = {
     ('GET', '/api/item/{path:.*}/audio'): 'library.view',
     ('POST', '/api/item/{path:.*}/audio/analyze'): 'content.manage',
     ('POST', '/api/item/{path:.*}/audio/transcript'): 'content.manage',
+    ('GET', '/api/item/{path:.*}/media'): 'library.view',
     ('POST', '/api/item/{path:.*}/notes'): 'content.manage',
     ('POST', '/api/item/{path:.*}/personal'): 'content.manage',
     ('POST', '/api/item/{path:.*}/playback'): 'content.manage',
