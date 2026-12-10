@@ -3144,6 +3144,63 @@
     );
   }
 
+  // TeleSaved serves originals and never transcodes. A video whose codec the browser can't decode
+  // (often HEVC/H.265 from phones: Firefox never, Chrome only with hardware support) plays its
+  // audio over a black box. ReviewPlayer notices that and names the codec instead.
+  function ReviewPlayer({ item }) {
+    const videoRef = useRef(null);
+    const [media, setMedia] = useState(null);
+    const [noPicture, setNoPicture] = useState(false);
+
+    useEffect(() => {
+      let live = true;
+      api(`/api/item/${encodeURIComponent(item.path)}/media`)
+        .then(r => { if (live) setMedia(r.media || null); })
+        .catch(() => {});
+      return () => { live = false; };
+    }, [item.path]);
+
+    function checkPicture() {
+      const v = videoRef.current;
+      if (!v || noPicture) return;
+      // Metadata is in but the browser kept no video track, or frames never decode.
+      const quality = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+      const noFrames = quality && v.currentTime > 1 && quality.totalVideoFrames === 0;
+      if ((v.readyState >= 1 && v.videoWidth === 0 && v.videoHeight === 0) || noFrames) setNoPicture(true);
+    }
+    function onError() {
+      const v = videoRef.current;
+      if (v && v.error && v.error.code === 4) setNoPicture(true); // MEDIA_ERR_SRC_NOT_SUPPORTED
+    }
+
+    const support = media && media.browser_support;
+    const codec = (media && media.video_codec_label) || "";
+    const dims = media && media.width ? ` ${media.width}×${media.height}` : "";
+    const warn = noPicture || support === "unsupported" || support === "none";
+    const why = support === "none"
+      ? "This file has no video track: it is audio only."
+      : `This browser can't decode this video's codec${codec ? ` (${codec}${dims})` : ""}, so only the audio plays.`;
+    return (
+      <>
+        <video ref={videoRef} src={item.file_url} poster={item.thumb_url} controls preload="metadata"
+          data-testid="review-player" onLoadedMetadata={checkPicture} onTimeUpdate={checkPicture} onError={onError}
+          style={{width:"100%",maxHeight:420,background:"#000",borderRadius:"var(--radius)",marginBottom:6}} />
+        {(warn || support === "limited") && (
+          <div data-testid="review-codec-warning" style={{fontSize:12,marginBottom:12,padding:"8px 10px",borderRadius:"var(--radius)",
+               border:`1px solid ${warn ? "var(--danger)" : "var(--warning)"}`,background:"var(--panel-2)"}}>
+            {warn ? <b>{why}</b>
+                  : <>Encoded as <b>{codec}{dims}</b>. Some browsers (Firefox, and Chrome without hardware support) play only its audio.</>}
+            {support !== "none" && <> TeleSaved serves the original file and does not convert it. Open it in a player such as VLC, or in a browser that supports {codec || "this codec"}. </>}
+            {support !== "none" && <a href={item.file_url} download>Download original</a>}
+          </div>
+        )}
+        {!warn && support !== "limited" && (
+          <div style={{fontSize:11,color:"var(--muted)",marginBottom:12,minHeight:6}}>{codec}{dims}</div>
+        )}
+      </>
+    );
+  }
+
   function AdminReviewStudio({ onToast, permissions }) {
     const [item, setItem] = useState(null);
     const [summary, setSummary] = useState(null);
@@ -3227,8 +3284,7 @@
 
             {missing
               ? <img src={item.thumb_url} alt={item.filename} style={{width:"100%",borderRadius:"var(--radius)",marginBottom:12,opacity:.5}} />
-              : <video key={item.path} src={item.file_url} poster={item.thumb_url} controls preload="none"
-                  style={{width:"100%",maxHeight:420,background:"#000",borderRadius:"var(--radius)",marginBottom:12}} />}
+              : <ReviewPlayer key={item.path} item={item} />}
             <div style={{fontWeight:600,marginBottom:4,wordBreak:"break-all"}}>{item.filename}</div>
             <div style={{fontSize:12,color:"var(--muted)",marginBottom:14}}>
               {item.size_human} · {fmt(item.duration)} · {item.source || "—"}

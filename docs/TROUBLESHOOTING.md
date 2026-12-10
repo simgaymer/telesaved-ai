@@ -98,6 +98,16 @@ TeleSaved uses `ffprobe`. Confirm FFmpeg is installed:
 ffprobe -version
 ```
 
+## Video plays sound but no picture
+
+TeleSaved serves the original file and does not convert it, so whether a video shows a picture depends on your browser. Phone recordings are often HEVC (H.265). Firefox can't decode HEVC, and Chrome decodes it only with hardware support, so those browsers play just the audio. Review Studio names the codec under the player and warns when no picture decodes.
+
+To watch such a video, download the original and open it in a player such as VLC, or use a browser that decodes the codec (Safari, or Edge/Chrome on hardware with HEVC support). To check a file yourself:
+
+```bash
+ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 /path/to/video.mp4
+```
+
 ## Setup wizard times out on step 2 (air-gapped / offline systems)
 
 Step 2 of the setup wizard makes a live outbound connection to Telegram to validate your API credentials. On isolated or air-gapped networks this will time out after 10 seconds.
