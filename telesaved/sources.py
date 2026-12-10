@@ -1062,6 +1062,11 @@ async def process_message(message, source_ref="me", source_title="Saved Messages
                     status["note"] = f"Indexed successfully; {rule_result.get('changed')} rule change(s)applied"
             except Exception as e:
                 logger.warning("Auto rules failed for %s: %s", rel, e)
+            try:
+                # Background: a browser-playable copy if the codec needs one (telesaved/playback.py).
+                _cfg.get("queue_playback_copy", lambda _rel: False)(rel)
+            except Exception as e:
+                logger.warning("Could not queue a playback copy for %s: %s", rel, e)
             mark_message_seen(message)
             state_hashes.add(h)
             save_state()

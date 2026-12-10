@@ -973,7 +973,7 @@
             onError={() => setSrc("")} />
           <div className="vcard-overlay">
             <div className="vcard-overlay-actions" onClick={e => e.stopPropagation()}>
-              <a className="btn btn-secondary btn-sm" href={item.file_url} target="_blank" rel="noreferrer">▶ Open</a>
+              <a className="btn btn-secondary btn-sm" href={item.playback_url || item.file_url} target="_blank" rel="noreferrer">▶ Open</a>
               <button className="btn btn-danger btn-sm" onClick={() => onDelete(item.path)}>Delete</button>
             </div>
           </div>
@@ -1022,7 +1022,7 @@
         <td>{item.final_score != null ? item.final_score.toFixed(3) : "—"}</td>
         <td onClick={e => e.stopPropagation()}>
           <div style={{display:"flex",gap:5}}>
-            <a className="btn btn-secondary btn-sm" href={item.file_url} target="_blank" rel="noreferrer">▶</a>
+            <a className="btn btn-secondary btn-sm" href={item.playback_url || item.file_url} target="_blank" rel="noreferrer">▶</a>
             <button className="btn btn-danger btn-sm" onClick={() => onDelete(item.path)}>Del</button>
           </div>
         </td>
@@ -1436,7 +1436,7 @@
               {item.date && <> · <span>{item.date}</span></>}
             </div>
             <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-              <a className="btn btn-primary btn-sm" href={item.file_url} target="_blank" rel="noreferrer">▶ Play</a>
+              <a className="btn btn-primary btn-sm" href={item.playback_url || item.file_url} target="_blank" rel="noreferrer">▶ Play</a>
               <button className={`btn btn-sm ${watchLater ? "btn-primary" : "btn-secondary"}`} onClick={toggleWatchLater}>
                 {watchLater ? "🕐 In Watch Later" : "🕐 Watch Later"}
               </button>
@@ -1633,7 +1633,7 @@
             {scenes.length > 0 && (
               <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(160px,1fr))",gap:12,marginBottom:20}}>
                 {scenes.map((scene, i) => (
-                  <a key={scene.index || i} href={`${item.file_url}#t=${Math.max(0, Number(scene.time) || 0)}`} target="_blank" rel="noreferrer"
+                  <a key={scene.index || i} href={`${item.playback_url || item.file_url}#t=${Math.max(0, Number(scene.time) || 0)}`} target="_blank" rel="noreferrer"
                      style={{display:"block",borderRadius:"var(--radius)",overflow:"hidden",background:"var(--panel-2)",color:"inherit",textDecoration:"none"}}>
                     <img src={scene.thumbnail_url || item.thumb_url} alt={scene.title || `Scene ${i+1}`} loading="lazy" onError={hideBroken}
                          style={{width:"100%",aspectRatio:"16/9",objectFit:"cover",display:"block",background:"#0a0e14"}} />
@@ -3146,19 +3146,36 @@
 
   // TeleSaved serves originals and never transcodes. A video whose codec the browser can't decode
   // (often HEVC/H.265 from phones: Firefox never, Chrome only with hardware support) plays its
-  // audio over a black box. ReviewPlayer notices that and names the codec instead.
+  // audio over a black box. ReviewPlayer notices that and names the codec. When TeleSaved has a
+  // browser-playable copy (Administration → System → Browser playback copies) it plays that instead,
+  // and it can ask for one for this video.
   function ReviewPlayer({ item }) {
     const videoRef = useRef(null);
     const [media, setMedia] = useState(null);
+    const [playback, setPlayback] = useState(null);
+    const [loaded, setLoaded] = useState(false);
     const [noPicture, setNoPicture] = useState(false);
+    const [requesting, setRequesting] = useState(false);
 
-    useEffect(() => {
-      let live = true;
-      api(`/api/item/${encodeURIComponent(item.path)}/media`)
-        .then(r => { if (live) setMedia(r.media || null); })
-        .catch(() => {});
-      return () => { live = false; };
-    }, [item.path]);
+    async function loadMedia() {
+      try {
+        const r = await api(`/api/item/${encodeURIComponent(item.path)}/media`);
+        setMedia(r.media || null); setPlayback(r.playback || null);
+      } catch (e) { /* the player still works without codec details */ }
+      setLoaded(true);
+    }
+    useEffect(() => { loadMedia(); }, [item.path]);
+    const making = playback && (playback.status === "queued" || playback.status === "encoding");
+    useInterval(loadMedia, making ? 5000 : null);
+
+    async function requestCopy() {
+      setRequesting(true);
+      try {
+        const r = await api(`/api/item/${encodeURIComponent(item.path)}/playback-copy`, { method: "POST" });
+        setPlayback(r.playback || null);
+      } catch (e) { setPlayback({ status: "failed", error: e.message }); }
+      setRequesting(false);
+    }
 
     function checkPicture() {
       const v = videoRef.current;
@@ -3176,25 +3193,45 @@
     const support = media && media.browser_support;
     const codec = (media && media.video_codec_label) || "";
     const dims = media && media.width ? ` ${media.width}×${media.height}` : "";
-    const warn = noPicture || support === "unsupported" || support === "none";
+    const copyUrl = playback && playback.status === "ready" ? playback.url : "";
+    const warn = !copyUrl && (noPicture || support === "unsupported" || support === "none");
     const why = support === "none"
       ? "This file has no video track: it is audio only."
       : `This browser can't decode this video's codec${codec ? ` (${codec}${dims})` : ""}, so only the audio plays.`;
+    const src = copyUrl || item.file_url;
+    const copyAction = support !== "none" && playback && (
+      making ? <div style={{marginTop:6}}>⏳ Making a browser-playable copy… it plays here as soon as it is ready.</div>
+      : <div style={{marginTop:6}}>
+          {playback.status === "failed" && <div style={{color:"var(--danger)",marginBottom:4}}>The last copy failed: {playback.error || "see the log"}</div>}
+          <button className="btn btn-secondary btn-sm" onClick={requestCopy} disabled={requesting}
+                  title="Encode an H.264 copy that every browser plays. The original stays untouched.">
+            {requesting ? "Queuing…" : "🎞 Make a playable copy"}
+          </button>
+        </div>
+    );
     return (
       <>
-        <video ref={videoRef} src={item.file_url} poster={item.thumb_url} controls preload="metadata"
-          data-testid="review-player" onLoadedMetadata={checkPicture} onTimeUpdate={checkPicture} onError={onError}
-          style={{width:"100%",maxHeight:420,background:"#000",borderRadius:"var(--radius)",marginBottom:6}} />
-        {(warn || support === "limited") && (
+        {loaded
+          ? <video ref={videoRef} key={src} src={src} poster={item.thumb_url} controls preload="metadata"
+              data-testid="review-player" onLoadedMetadata={checkPicture} onTimeUpdate={checkPicture} onError={onError}
+              style={{width:"100%",maxHeight:420,background:"#000",borderRadius:"var(--radius)",marginBottom:6}} />
+          : <img src={item.thumb_url} alt="" style={{width:"100%",maxHeight:420,objectFit:"contain",background:"#000",borderRadius:"var(--radius)",marginBottom:6}} />}
+        {copyUrl && (
+          <div data-testid="review-playback-copy" style={{fontSize:11,color:"var(--muted)",marginBottom:12}}>
+            Playing a browser-friendly H.264 copy{codec ? ` of the ${codec}${dims} original` : ""}. <a href={item.file_url} download>Download original</a>
+          </div>
+        )}
+        {!copyUrl && (warn || support === "limited") && (
           <div data-testid="review-codec-warning" style={{fontSize:12,marginBottom:12,padding:"8px 10px",borderRadius:"var(--radius)",
                border:`1px solid ${warn ? "var(--danger)" : "var(--warning)"}`,background:"var(--panel-2)"}}>
             {warn ? <b>{why}</b>
                   : <>Encoded as <b>{codec}{dims}</b>. Some browsers (Firefox, and Chrome without hardware support) play only its audio.</>}
             {support !== "none" && <> TeleSaved serves the original file and does not convert it. Open it in a player such as VLC, or in a browser that supports {codec || "this codec"}. </>}
             {support !== "none" && <a href={item.file_url} download>Download original</a>}
+            {copyAction}
           </div>
         )}
-        {!warn && support !== "limited" && (
+        {!copyUrl && !warn && support !== "limited" && (
           <div style={{fontSize:11,color:"var(--muted)",marginBottom:12,minHeight:6}}>{codec}{dims}</div>
         )}
       </>
@@ -4447,6 +4484,99 @@
           </div>
         </div>
         <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>Save Settings</button>
+        <PlaybackCopiesSettings onToast={onToast} />
+      </div>
+    );
+  }
+
+  const PLAYBACK_MODE_LABELS = {
+    off: "Off: always play the original",
+    incompatible: "Only videos browsers can't always decode (HEVC, 10-bit H.264, MPEG-4, WMV…)",
+    all: "Every video",
+  };
+  const PLAYBACK_ENCODER_LABELS = {
+    auto: "Automatic", libx264: "CPU (libx264)", h264_nvenc: "NVIDIA GPU (NVENC)",
+    h264_qsv: "Intel Quick Sync (QSV)", h264_vaapi: "VA-API GPU (Intel / AMD)",
+  };
+
+  function PlaybackCopiesSettings({ onToast }) {
+    const [state, setState] = useState(null);
+    const [draft, setDraft] = useState(null);
+    const [busy, setBusy] = useState("");
+    async function load(refresh = false) {
+      try {
+        const r = await api("/api/admin/playback" + (refresh ? "?refresh=1" : ""));
+        setState(r); setDraft(r.settings);
+      } catch (e) { onToast(e.message, "error"); }
+    }
+    useEffect(() => { load(); }, []);
+    async function save() {
+      setBusy("save");
+      try {
+        const r = await api("/api/admin/playback", { method: "POST", body: JSON.stringify(draft) });
+        setState(r); setDraft(r.settings); onToast("Playback copy settings saved");
+      } catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+    async function backfill() {
+      setBusy("backfill");
+      try {
+        await api("/api/jobs/enqueue", { method: "POST", body: JSON.stringify({ task: "playback_copies" }) });
+        onToast("Queued as a background job");
+      } catch (e) { onToast(e.message, "error"); }
+      setBusy("");
+    }
+    if (!state || !draft) return null;
+    const enc = state.encoders || {};
+    const box = {background:"var(--panel-2)",borderRadius:"var(--radius)",padding:16,marginTop:24};
+    return (
+      <div style={box} data-testid="playback-copies-settings">
+        <div style={{fontWeight:700,marginBottom:6}}>🎞 Browser playback copies</div>
+        <div style={{fontSize:13,color:"var(--muted)",marginBottom:12,maxWidth:720}}>
+          TeleSaved keeps every original untouched. Some originals, mostly HEVC (H.265) phone videos, play only
+          their sound in Firefox and in Chrome without hardware HEVC support. For those, TeleSaved can keep a
+          second copy in H.264 that every browser plays. Players use the copy; downloads, search and AI analysis
+          use the original. Copies take disk space (often half to all of the original's size) and encoding uses
+          CPU, or the GPU if one works.
+        </div>
+        <div style={{marginBottom:12}}>
+          <label className="field-label">Make copies for</label>
+          <select className="field" value={draft.mode} onChange={e => setDraft({...draft, mode: e.target.value})}>
+            {state.modes.map(m => <option key={m} value={m}>{PLAYBACK_MODE_LABELS[m] || m}</option>)}
+          </select>
+        </div>
+        <div style={{marginBottom:12}}>
+          <label className="field-label">Encoder</label>
+          <select className="field" value={draft.encoder} onChange={e => setDraft({...draft, encoder: e.target.value})}>
+            {Object.keys(PLAYBACK_ENCODER_LABELS).map(k => (
+              <option key={k} value={k} disabled={k !== "auto" && !enc[k]}>
+                {PLAYBACK_ENCODER_LABELS[k]}{k === "auto" ? ` (uses ${PLAYBACK_ENCODER_LABELS[state.encoder_in_use] || state.encoder_in_use})` : enc[k] ? "" : " — not available"}
+              </option>
+            ))}
+          </select>
+          <div style={{fontSize:12,color:"var(--muted)",marginTop:4}}>
+            A GPU encoder is several times faster. VA-API and Quick Sync need the telesaved user in the
+            <code> render</code> group; the package adds it on install.{" "}
+            <a href="#" onClick={e => { e.preventDefault(); load(true); }}>Check again</a>
+          </div>
+        </div>
+        <div style={{marginBottom:12}}>
+          <label className="field-label">Quality ({draft.quality}; lower is better and bigger)</label>
+          <input className="field" type="range" min="16" max="35" value={draft.quality}
+                 onChange={e => setDraft({...draft, quality: Number(e.target.value)})} />
+        </div>
+        <div style={{fontSize:12,color:"var(--muted)",marginBottom:12}}>
+          {state.usage.copies} cop{state.usage.copies === 1 ? "y" : "ies"} using {state.usage.human}
+          {state.encoding ? ` · ${state.encoding} encoding` : ""}{state.queued ? ` · ${state.queued} queued` : ""}
+          {state.failed ? ` · ${state.failed} failed this run (see the log)` : ""}
+        </div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <button className="btn btn-primary btn-sm" onClick={save} disabled={!!busy}>Save</button>
+          <button className="btn btn-secondary btn-sm" onClick={backfill} disabled={!!busy || state.settings.mode === "off"}
+                  title={state.settings.mode === "off" ? "Turn copies on and save first" : "Check every video's codec and make the copies these settings call for; also removes unused copies"}>
+            Make copies for existing videos
+          </button>
+        </div>
       </div>
     );
   }

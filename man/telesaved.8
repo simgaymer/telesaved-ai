@@ -168,6 +168,19 @@ Settings, users and groups, manual overrides, tag display mappings and the job q
 .IR thumbs/ ", " previews/ ", " scenes/ ", " audio/ ", " frames/ ", " telegram_metadata/
 Files derived from each video.
 .TP
+.I playback\-copies/
+Browser\-playable H.264 copies of videos whose original codec browsers can't
+always decode, such as HEVC (H.265). Originals are never changed. Which videos
+get a copy, the encoder and the quality are set under Administration, System,
+Browser playback copies; the default is only videos browsers can't always
+decode. Copies are rebuilt on demand, so the folder can be deleted, and
+.BR telesaved\-migrate (8)
+doesn't carry it. GPU encoding through VA\-API or Quick Sync needs the
+.B telesaved
+user in the
+.B render
+group, which the package sets up.
+.TP
 .IR trash/ ", " backups/
 Deleted videos awaiting restore, and backups.
 .TP

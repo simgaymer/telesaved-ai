@@ -167,3 +167,15 @@ def test_review_studio_uses_codec_aware_player():
     assert "totalVideoFrames" in player
     assert "error.code === 4" in player
     assert "can't decode this video's codec" in player
+    # Plays the browser-playable copy when there is one, and can ask for one.
+    assert 'playback.status === "ready"' in player and "src={src}" in player
+    assert "/playback-copy`" in player
+
+
+def test_library_players_prefer_the_playback_copy():
+    with open(os.path.join(REPO_ROOT, "frontend", "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    plays = re.findall(r'href=\{`?\$?\{?item\.(?:playback_url \|\| item\.)?file_url', html)
+    assert plays, "no ▶ links found"
+    bare = re.findall(r'href=\{item\.file_url\} target="_blank"', html)
+    assert not bare, "▶ links must open item.playback_url || item.file_url"
