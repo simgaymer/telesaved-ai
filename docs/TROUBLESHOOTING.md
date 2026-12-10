@@ -100,9 +100,17 @@ ffprobe -version
 
 ## Video plays sound but no picture
 
-TeleSaved serves the original file and does not convert it, so whether a video shows a picture depends on your browser. Phone recordings are often HEVC (H.265). Firefox can't decode HEVC, and Chrome decodes it only with hardware support, so those browsers play just the audio. Review Studio names the codec under the player and warns when no picture decodes.
+TeleSaved keeps the original file untouched, so whether the original shows a picture depends on your browser. Phone recordings are often HEVC (H.265). Firefox can't decode HEVC, and Chrome decodes it only with hardware support, so those browsers play just the audio. Review Studio names the codec under the player and warns when no picture decodes.
 
-To watch such a video, download the original and open it in a player such as VLC, or use a browser that decodes the codec (Safari, or Edge/Chrome on hardware with HEVC support). To check a file yourself:
+**Browser playback copies** fix this on the server. For videos browsers can't always decode, TeleSaved makes a second copy in H.264, which every browser plays, and players use it automatically. The original stays the archived file. Copies are on by default for new downloads of such videos. Settings are under **Administration → System → Browser playback copies**:
+
+- **Make copies for:** off, only videos browsers can't always decode (the default), or every video.
+- **Encoder:** Automatic picks a working GPU encoder (NVIDIA NVENC, Intel Quick Sync or VA-API), else the CPU. A GPU is several times faster. VA-API and Quick Sync need a VA driver (`intel-media-va-driver` or `mesa-va-drivers`) and the `telesaved` user in the `render` group, which the package sets up. Restart the service after installing a driver, then press **Check again**.
+- **Make copies for existing videos** queues a job that checks every video's codec, makes the missing copies, and removes copies of deleted videos.
+
+In Review Studio, **Make a playable copy** encodes one video right away, whatever the setting. Copies live in `<data folder>/playback-copies/`. They can be deleted at any time and are rebuilt on demand, and `telesaved-migrate` doesn't carry them.
+
+Without a copy, download the original and open it in a player such as VLC, or use a browser that decodes the codec (Safari, or Edge/Chrome on hardware with HEVC support). To check a file yourself:
 
 ```bash
 ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt -of csv=p=0 /path/to/video.mp4

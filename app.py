@@ -39,6 +39,7 @@ import telesaved.tag_studio as _tag_studio
 import telesaved.learning as _learning
 import telesaved.migration as _migration
 import telesaved.sources as _sources
+import telesaved.playback as _playback
 # ================= CONFIG =================
 APP_DIR = os.path.dirname(__file__)
 CONFIG_FILE = os.path.join(APP_DIR, "config.json")
@@ -91,6 +92,8 @@ FRAME_PATH = os.path.join(BASE_PATH, "frames")
 PREVIEW_PATH = os.path.join(BASE_PATH, "previews")
 THUMB_PATH = os.path.join(BASE_PATH, "thumbs")
 SCENE_PATH = os.path.join(BASE_PATH, "scenes")
+# Browser-playable copies of originals that browsers can't decode (telesaved/playback.py).
+PLAYBACK_PATH = os.path.join(BASE_PATH, _playback.PLAYBACK_DIR_NAME)
 AUDIO_PATH = os.path.join(BASE_PATH, "audio")
 TRASH_PATH = os.path.join(BASE_PATH, "trash")
 BACKUP_PATH = os.path.join(BASE_PATH, "backups")
@@ -110,6 +113,7 @@ os.makedirs(FRAME_PATH, exist_ok=True)
 os.makedirs(PREVIEW_PATH, exist_ok=True)
 os.makedirs(THUMB_PATH, exist_ok=True)
 os.makedirs(SCENE_PATH, exist_ok=True)
+os.makedirs(PLAYBACK_PATH, exist_ok=True)
 os.makedirs(AUDIO_PATH, exist_ok=True)
 os.makedirs(TRASH_PATH, exist_ok=True)
 os.makedirs(BACKUP_PATH, exist_ok=True)
@@ -476,6 +480,132 @@ def probe_media_info(abs_path):
             _media_info_cache.clear()
         _media_info_cache[cache_key] = dict(info)
     return info
+# ---- Playback copies: browser-friendly H.264 copies of originals browsers can't decode ----
+# One encode at a time, whoever asks (the ingest queue, the backfill job or a person in Review Studio).
+_playback_lock = Lock()
+_playback_encode_lock = Lock()
+_playback_pending = deque()
+_playback_queued = set()
+_playback_inflight = set()
+_playback_failures = {}
+def playback_settings():
+    return _playback.normalize_settings(settings_data.get("playback_copies"))
+def playback_copy_abs(rel_path):
+    return _playback.copy_path(PLAYBACK_PATH, rel_path)
+def playback_copy_ready(rel_path, source_abs=None):
+    copy_abs = playback_copy_abs(rel_path)
+    if not os.path.exists(copy_abs):
+        return False
+    if source_abs is None:
+        source_abs, _root = find_existing_file_with_root(rel_path)
+    return _playback.copy_is_fresh(copy_abs, source_abs or copy_abs)
+def playback_url_for_path(rel_path, abs_path=None):
+    return f"/playback/{quote(rel_path)}" if playback_copy_ready(rel_path, abs_path) else ""
+def playback_state(rel_path):
+    """What the player needs to know about a video's playback copy."""
+    with _playback_lock:
+        encoding = rel_path in _playback_inflight
+        queued = rel_path in _playback_queued
+    ready = playback_copy_ready(rel_path)
+    if ready:
+        status = "ready"
+    elif encoding:
+        status = "encoding"
+    elif queued:
+        status = "queued"
+    elif rel_path in _playback_failures:
+        status = "failed"
+    else:
+        status = "none"
+    return {"status": status, "url": f"/playback/{quote(rel_path)}" if ready else "",
+            "error": _playback_failures.get(rel_path, "") if status == "failed" else "",
+            "mode": playback_settings()["mode"]}
+def queue_playback_copy(rel_path, force=False):
+    """Queue a copy for the background worker. Without force it only queues when copies are on;
+    the worker still checks the codec before encoding anything."""
+    if not force and playback_settings()["mode"] == "off":
+        return False
+    with _playback_lock:
+        if force:
+            _playback_failures.pop(rel_path, None)
+        if rel_path in _playback_queued:
+            return True
+        _playback_queued.add(rel_path)
+        _playback_pending.append((rel_path, bool(force)))
+    return True
+def remove_playback_copy(rel_path):
+    try:
+        os.remove(playback_copy_abs(rel_path))
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning("Could not remove playback copy for %s: %s", rel_path, e)
+    _playback_failures.pop(rel_path, None)
+def ensure_playback_copy(rel_path, force=False):
+    """Make the playback copy if one is called for. Blocking: run it in a thread.
+    Returns ready (already there), made, skipped, busy (another encode of it running), missing or failed.
+    force makes a copy whatever the mode and codec, unless the file has no video at all."""
+    settings = playback_settings()
+    if not force and settings["mode"] == "off":
+        return "skipped"
+    abs_path, _root = find_existing_file_with_root(rel_path)
+    if not abs_path:
+        return "missing"
+    copy_abs = playback_copy_abs(rel_path)
+    if _playback.copy_is_fresh(copy_abs, abs_path):
+        return "ready"
+    try:
+        info = probe_media_info(abs_path)
+    except Exception as e:
+        _playback_failures[rel_path] = f"Could not read the video's codec: {e}"[:400]
+        return "failed"
+    if info["browser_support"] == "none":
+        return "skipped"
+    if not force and not _playback.needs_copy(settings["mode"], info["browser_support"]):
+        return "skipped"
+    with _playback_lock:
+        if rel_path in _playback_inflight:
+            return "busy"
+        _playback_inflight.add(rel_path)
+    try:
+        with _playback_encode_lock:
+            available = _playback.detect_encoders() if settings["encoder"] == "auto" else {}
+            encoder = _playback.resolve_encoder(settings["encoder"], available)
+            result = _playback.make_copy(abs_path, copy_abs, encoder, settings["quality"])
+    except Exception as e:
+        _playback_failures[rel_path] = str(e)[:400]
+        logger.warning("Playback copy failed for %s: %s", rel_path, e)
+        return "failed"
+    finally:
+        with _playback_lock:
+            _playback_inflight.discard(rel_path)
+    _playback_failures.pop(rel_path, None)
+    logger.info("Made playback copy for %s (%s) with %s in %ss, %s", rel_path, info["video_codec"],
+                result["encoder"], result["seconds"], format_bytes(result["size"]))
+    return "made"
+async def playback_copy_worker():
+    """Works through copies queued at ingest and from the player, one at a time."""
+    while True:
+        item = None
+        with _playback_lock:
+            if _playback_pending:
+                item = _playback_pending.popleft()
+        if not item:
+            await asyncio.sleep(3)
+            continue
+        rel_path, force = item
+        try:
+            if rel_path in tags:
+                await asyncio.to_thread(ensure_playback_copy, rel_path, force)
+        except Exception:
+            logger.exception("Playback copy worker failed for %s", rel_path)
+        finally:
+            with _playback_lock:
+                _playback_queued.discard(rel_path)
+def run_playback_backfill_item(rel_path):
+    return ensure_playback_copy(rel_path, False)
+def cleanup_playback_copies():
+    return _playback.remove_orphans(PLAYBACK_PATH, list(tags.keys()))
 def format_duration(seconds):
     try:
         seconds = int(round(float(seconds or 0)))
@@ -1534,7 +1664,7 @@ async def auth_middleware(request, handler):
         return await handler(request)
     user = auth_current_user(request)
     if not user:
-        if path.startswith("/api/") or path.startswith("/files/") or path.startswith("/thumbs/") or path.startswith("/previews/") or path.startswith("/scenes/"):
+        if path.startswith("/api/") or path.startswith("/files/") or path.startswith("/playback/") or path.startswith("/thumbs/") or path.startswith("/previews/") or path.startswith("/scenes/"):
             return web.json_response({"ok": False, "auth_required": True, "error": "Login required"},
             status=401)
         return await handler(request)
@@ -2515,6 +2645,8 @@ _jobs._bind({
         "duplicate_scan": lambda *a, **kw: build_duplicate_report(*a, **kw),
         "audio_missing":  lambda *a, **kw: analyze_audio_for_path(*a, **kw),
         "reprocess_all":  lambda *a, **kw: reprocess_file(*a, **kw),
+        "playback_copies": lambda *a, **kw: run_playback_backfill_item(*a, **kw),
+        "playback_cleanup": lambda *a, **kw: cleanup_playback_copies(*a, **kw),
     },
 })
 # Aliases — same objects owned by _jobs.
@@ -2724,6 +2856,7 @@ _sources._bind({
     "telegram_message_media_kind":      telegram_message_media_kind,
     "save_json":                        save_json,
     "current_telegram_account_id":      lambda: TELEGRAM_IDENTITY.get("account_id", ""),
+    "queue_playback_copy":              lambda rel: queue_playback_copy(rel),
 })
 # sem alias — sources.py owns the semaphore; app.py aliases it so existing
 # callsites continue to work.
@@ -2823,6 +2956,7 @@ def soft_delete_indexed_file(rel_path):
     scene_derived = move_scene_thumbnails_for_file(rel_path, trash_dir)
     if scene_derived:
         derived["scenes"] = scene_derived
+    remove_playback_copy(rel_path)   # rebuilt from the original if the video is restored
     trash_entry = {
         "trash_id": trash_id,
         "original_path": rel_path,
@@ -2890,6 +3024,7 @@ def restore_trash_item(trash_id):
         except Exception:
             logger.warning("Could not restore derived file %s", src)
     restore_scene_thumbnails_for_file(rel_path, (entry.get("derived") or {}).get("scenes", []))
+    queue_playback_copy(rel_path)
     snapshot = entry.get("snapshot") or {}
     tags[rel_path] = snapshot.get("tags", [])
     scores_store[rel_path] = snapshot.get("scores", {})
@@ -5561,7 +5696,8 @@ def rename_indexed_file(rel_path, requested_name):
     new_thumb = thumb_abs_path_for_file(new_rel_path)
     old_preview = preview_abs_path_for_file(rel_path)
     new_preview = preview_abs_path_for_file(new_rel_path)
-    for old_derived, new_derived in ((old_thumb, new_thumb), (old_preview, new_preview)):
+    for old_derived, new_derived in ((old_thumb, new_thumb), (old_preview, new_preview),
+                                     (playback_copy_abs(rel_path), playback_copy_abs(new_rel_path))):
         try:
             if os.path.exists(old_derived):
                 os.makedirs(os.path.dirname(new_derived), exist_ok=True)
@@ -5896,6 +6032,7 @@ _serializers._bind(
     format_duration=format_duration,
     now_stamp=now_stamp,
     metadata_source_label=metadata_source_label,
+    playback_url_for_path=playback_url_for_path,
 )
 # Forwarding aliases — all existing call sites resolve through these names.
 def serialize_item(item):
@@ -8018,6 +8155,57 @@ async def api_admin_system_post(request):
     _actor = (auth_current_user(request) or {}).get("username") or "system"
     append_audit_log(_actor, "system.settings", "Updated system settings")
     return web.json_response({"ok": True})
+def playback_admin_payload(refresh_encoders=False):
+    available = _playback.detect_encoders(refresh=refresh_encoders)
+    settings = playback_settings()
+    usage = _playback.cache_usage(PLAYBACK_PATH)
+    usage["human"] = format_bytes(usage["bytes"])
+    with _playback_lock:
+        queued = len(_playback_queued)
+        encoding = len(_playback_inflight)
+    return {
+        "ok": True,
+        "settings": settings,
+        "modes": list(_playback.MODES),
+        "encoders": available,
+        "encoder_in_use": _playback.resolve_encoder(settings["encoder"], available),
+        "usage": usage,
+        "queued": queued,
+        "encoding": encoding,
+        "failed": len(_playback_failures),
+    }
+@routes.get("/api/admin/playback")
+async def api_admin_playback_get(request):
+    refresh = request.query.get("refresh") in {"1", "true"}
+    return web.json_response(await asyncio.to_thread(playback_admin_payload, refresh))
+@routes.post("/api/admin/playback")
+async def api_admin_playback_post(request):
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        return web.json_response({"ok": False, "error": "Expected a JSON object"}, status=400)
+    for key, allowed in (("mode", _playback.MODES), ("encoder", _playback.ENCODERS)):
+        if key in data and str(data[key]).strip().lower() not in allowed:
+            return web.json_response({"ok": False, "error": f"{key} must be one of {', '.join(allowed)}"}, status=400)
+    if "quality" in data:
+        try:
+            int(data["quality"])
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "quality must be a whole number"}, status=400)
+    changes = {key: data[key] for key in ("mode", "encoder", "quality") if key in data}
+    settings = _playback.normalize_settings({**playback_settings(), **changes})
+    if settings["encoder"] != "auto":
+        available = await asyncio.to_thread(_playback.detect_encoders)
+        if not available.get(settings["encoder"]):
+            return web.json_response({"ok": False, "error": f"{settings['encoder']} doesn't work on this server. "
+                                      "Choose Automatic, or check the GPU driver and the telesaved user's access to it."}, status=400)
+    settings_data["playback_copies"] = settings
+    save_settings()
+    _actor = (auth_current_user(request) or {}).get("username") or "system"
+    append_audit_log(_actor, "playback.settings", f"Playback copies: mode={settings['mode']} encoder={settings['encoder']} quality={settings['quality']}")
+    return web.json_response(await asyncio.to_thread(playback_admin_payload))
 @routes.get("/api/admin/scoring")
 async def api_admin_scoring_get(request):
     return web.json_response({
@@ -9137,7 +9325,20 @@ async def api_item_media_info(request):
     except Exception as e:
         logger.warning("Could not probe media info for %s: %s", rel_path, e)
         return web.json_response({"ok": False, "error": "Could not read the video's codec (is ffprobe installed?)"}, status=500)
-    return web.json_response({"ok": True, "media": info})
+    return web.json_response({"ok": True, "media": info, "playback": playback_state(rel_path)})
+@routes.post("/api/item/{path:.*}/playback-copy")
+async def api_item_playback_copy(request):
+    """Queue a browser-playable copy of one video now, whatever the playback copy mode."""
+    rel_path = request.match_info["path"]
+    denied = require_source_access_response(request, rel_path)
+    if denied:
+        return denied
+    if rel_path not in tags:
+        return web.json_response({"ok": False, "error": "File not found in index"}, status=404)
+    if not find_existing_file_with_root(rel_path)[0]:
+        return web.json_response({"ok": False, "error": "Video file not found on disk"}, status=404)
+    queue_playback_copy(rel_path, force=True)
+    return web.json_response({"ok": True, "playback": playback_state(rel_path)})
 # Per-item in-flight lock — prevents duplicate concurrent Whisper/AI jobs on the same file.
 _audio_analyze_locks: dict = {}
 
@@ -9290,6 +9491,16 @@ async def serve_file(request):
     if not os.path.exists(abs_path):
         return web.Response(status=404, text="File not found")
     return web.FileResponse(abs_path)
+@routes.get("/playback/{path:.*}")
+async def serve_playback_copy(request):
+    """The browser-playable copy of a video, by the video's library path (like /files/)."""
+    rel_path = request.match_info["path"]
+    denied = require_source_access_response(request, rel_path)
+    if denied:
+        return denied
+    if rel_path not in tags or not playback_copy_ready(rel_path):
+        return web.Response(status=404, text="No playback copy")
+    return web.FileResponse(playback_copy_abs(rel_path), headers={"Content-Type": "video/mp4"})
 @routes.get("/previews/{name:.*}")
 async def serve_preview(request):
     name = request.match_info["name"]
@@ -9426,6 +9637,7 @@ async def main():
     await site.start()
     asyncio.create_task(periodic_missing_index_sweep())
     asyncio.create_task(job_worker_loop())
+    asyncio.create_task(playback_copy_worker())
     asyncio.create_task(_connectivity_poller())
     logger.info("SPA backend listening on port 8080")
     logger.info("Current download directory: %s", get_download_directory())

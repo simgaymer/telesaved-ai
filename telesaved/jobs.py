@@ -264,6 +264,7 @@ def enqueue_system_job(task, title=None, payload=None):
         "duplicate_scan": "Scan duplicate candidates",
         "audio_missing": "Analyze missing audio metadata",
         "reprocess_all": "Reprocess all indexed files",
+        "playback_copies": "Make playback copies for existing videos",
     }
     if task not in titles:
         raise ValueError("Unsupported queued job task")
@@ -343,6 +344,28 @@ async def run_queued_system_job(job_id):
                     logger.exception("Queued reprocess failed for %s", rel_path)
                 update_job(job_id, processed=idx, errors=errors)
             finish_job(job_id, "complete", f"Reprocess complete with {errors} errors")
+        elif task == "playback_copies":
+            # Checks every video's codec and makes the copies the playback settings call for.
+            paths = sorted(tags.keys())
+            counts = {"made": 0, "ready": 0, "skipped": 0, "busy": 0, "missing": 0, "failed": 0}
+            update_job(job_id, total=len(paths), processed=0, current="Checking codecs")
+            for idx, rel_path in enumerate(paths, start=1):
+                await wait_job_if_paused(job_id)
+                if job_cancel_requested(job_id):
+                    finish_job(job_id, "cancelled", "Cancelled by user")
+                    return
+                update_job(job_id, current=rel_path, processed=idx - 1, errors=counts["failed"])
+                try:
+                    outcome = await asyncio.to_thread(task_handlers["playback_copies"], rel_path)
+                except Exception:
+                    outcome = "failed"
+                    logger.exception("Playback copy failed for %s", rel_path)
+                counts[outcome if outcome in counts else "failed"] += 1
+                update_job(job_id, processed=idx, errors=counts["failed"])
+            removed = await asyncio.to_thread(task_handlers["playback_cleanup"])
+            update_job(job_id, metadata={**metadata, "result": {**counts, "orphans_removed": removed}})
+            finish_job(job_id, "complete", f"Playback copies: {counts['made']} made, {counts['ready']} already there, "
+                                           f"{counts['failed']} failed, {removed} unused removed")
         else:
             finish_job(job_id, "failed", f"Unsupported task: {task}")
     except Exception as e:

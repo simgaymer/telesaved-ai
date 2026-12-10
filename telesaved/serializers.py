@@ -62,6 +62,7 @@ def _bind(
     format_duration: Callable,
     now_stamp: Callable,
     metadata_source_label: Callable,
+    playback_url_for_path: Callable = None,
 ) -> None:
     """Bind shared state and helper callables from app.py.
 
@@ -138,6 +139,8 @@ def serialize_item(item: dict) -> dict:
         "preview_url": f"/previews/{_deps['preview_rel_path_for_file'](rel_path)}",
         # quote(): a raw "#" or "?" in a filename would otherwise truncate the URL (<video src>, ▶ links).
         "file_url": f"/files/{quote(rel_path)}",
+        # A browser-playable H.264 copy when the original's codec needs one, else "" (play file_url).
+        "playback_url": (_deps.get("playback_url_for_path") or (lambda _r, _a=None: ""))(rel_path, abs_path),
         "ai_signals": ai_signals,
         "audio_language": audio_language,
         "display_tags": _deps["get_display_tags_for_signals"](ai_signals),

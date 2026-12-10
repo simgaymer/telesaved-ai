@@ -653,6 +653,14 @@ if ! id -u telesaved >/dev/null 2>&1; then
     useradd --system --no-create-home --shell /usr/sbin/nologin telesaved
 fi
 
+# GPU access for browser playback copies (VA-API / Quick Sync encode through /dev/dri/renderD*).
+# Without it TeleSaved falls back to CPU encoding, so a missing group is not an error.
+for gpu_group in render video; do
+    if getent group "$gpu_group" >/dev/null 2>&1; then
+        usermod -aG "$gpu_group" telesaved || true
+    fi
+done
+
 install -d -m 0755 /opt/telesaved
 install -d -m 0755 /opt/telesaved/.cache
 chown -R telesaved:telesaved /opt/telesaved
@@ -735,6 +743,7 @@ Priority: optional
 Architecture: all
 Maintainer: Jamie Villegas <jamie@simgaymer.com>
 Depends: python3 (>= 3.13), python3-venv, python3-pip, ffmpeg, git, ca-certificates, libgl1, libgomp1, libglib2.0-0 | libglib2.0-0t64
+Suggests: intel-media-va-driver | mesa-va-drivers, vainfo
 Installed-Size: ${installed_size}
 Homepage: https://github.com/simgaymer/telesaved-ai
 Description: Local-first Telegram media archive with AI indexing
@@ -845,7 +854,7 @@ validate_package_tree() {
         \( -name 'config.json' -o -name 'telesaved_session*' -o -name '*.db' -o -name '*.db-*' \
            -o -name 'state.json' -o -name 'auth.json' -o -name 'settings.json' -o -name 'feedback.json' \
            -o -name 'jobs.json' -o -name 'faiss_index.bin' -o -name 'faiss_keys.json' \
-           -o -name '.cache' -o -name 'venv' -o -name '.venv' \) -print -quit)"
+           -o -name '.cache' -o -name 'venv' -o -name '.venv' -o -name 'playback-copies' \) -print -quit)"
     [[ -z "$leaked" ]] || die "The package contains machine-specific TeleSaved data: ${leaked#"$package_root"}"
 
     ok "Package tree validation passed."
