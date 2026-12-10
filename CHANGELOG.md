@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.1.0 — Videos play with a picture in every browser
 
 - **Browser playback copies.** Videos whose codec browsers can't always decode now play with a picture everywhere. TeleSaved makes a second, H.264 copy of such videos, and every player uses it: Review Studio, ▶ Open, ▶ Play and scene links. The original stays untouched and is still what downloads, search, AI analysis and `telesaved-migrate` use.
   - **On by default for new downloads**, but only for videos browsers can't always decode (HEVC/H.265, 10-bit H.264, MPEG-4 Part 2, WMV and the like). Other videos are left alone. Settings are under **Administration → System → Browser playback copies**: off, those videos only, or every video, plus encoder and quality.

@@ -37,6 +37,7 @@ Completed bundle roadmap:
 | 4.7.2 | `telesaved-migrate export` stops with a clear message, not a crash, on NFS shares with root_squash |
 | 5.0.0 | AI Tag Studio, phase 4 (model proposals in Review Studio); the AI Tag Studio spec is complete |
 | 5.0.1 | Source lookups are cached and capped at 5 automatic tries per run, FloodWait is honoured, and the Sources page has Retry now |
+| 5.1.0 | Review Studio names the codec when a browser can't show a video's picture; browser playback copies (H.264, GPU or CPU encoded) for HEVC and other hard-to-play videos |
 
 Recommended next priorities:
 
