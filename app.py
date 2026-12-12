@@ -2857,10 +2857,19 @@ _sources._bind({
     "save_json":                        save_json,
     "current_telegram_account_id":      lambda: TELEGRAM_IDENTITY.get("account_id", ""),
     "queue_playback_copy":              lambda rel: queue_playback_copy(rel),
+    # The app.py wrapper, so parallel backfills keep the in-memory FAISS index current.
+    "process_message":                  lambda *a, **kw: process_message(*a, **kw),
 })
-# sem alias — sources.py owns the semaphore; app.py aliases it so existing
+# sem alias — sources.py owns the download limiter; app.py aliases it so existing
 # callsites continue to work.
 sem = _sources.sem
+def get_download_concurrency():
+    """Concurrent downloads: the saved system setting, else TELESAVED_DOWNLOAD_CONCURRENCY, else 3."""
+    saved = settings_data.get("download_concurrency")
+    if saved in (None, ""):
+        return _sources.clean_download_concurrency(os.environ.get("TELESAVED_DOWNLOAD_CONCURRENCY", "3"))
+    return _sources.clean_download_concurrency(saved)
+_sources.set_download_concurrency(get_download_concurrency())
 # Forwarding aliases — all existing call sites resolve through these names.
 def message_unique_id(message):                             return _sources.message_unique_id(message)
 def is_message_already_seen(message):                       return _sources.is_message_already_seen(message)
@@ -8132,10 +8141,26 @@ async def api_admin_system_get(request):
         "auto_refresh": get_auto_refresh(),
         "download_directory": get_download_directory(),
         "video_sources": get_video_sources(),
+        "download_concurrency": get_download_concurrency(),
+        "download_concurrency_min": _sources.DOWNLOAD_CONCURRENCY_MIN,
+        "download_concurrency_max": _sources.DOWNLOAD_CONCURRENCY_MAX,
+        "downloads_active": sem.active,
+        "downloads_waiting": sem.waiting,
     })
 @routes.post("/api/admin/system")
 async def api_admin_system_post(request):
     data = await request.json()
+    download_concurrency = None
+    if "download_concurrency" in data:
+        try:
+            download_concurrency = int(str(data.get("download_concurrency")).strip())
+        except (TypeError, ValueError):
+            download_concurrency = None
+        if (download_concurrency is None
+                or not _sources.DOWNLOAD_CONCURRENCY_MIN <= download_concurrency <= _sources.DOWNLOAD_CONCURRENCY_MAX):
+            return web.json_response({"ok": False, "error": "Concurrent downloads must be a whole number from "
+                                      f"{_sources.DOWNLOAD_CONCURRENCY_MIN} to {_sources.DOWNLOAD_CONCURRENCY_MAX}"},
+                                     status=400)
     auto_refresh = str(data.get("auto_refresh", "10"))
     if auto_refresh not in {"10", "15", "30", "60", "never"}:
         auto_refresh = "10"
@@ -8151,9 +8176,13 @@ async def api_admin_system_post(request):
     settings_data["download_directory"] = download_directory
     if "video_sources" in data:
         settings_data["video_sources"] = normalize_video_sources(data.get("video_sources", []))
+    if download_concurrency is not None:
+        settings_data["download_concurrency"] = download_concurrency
+        _sources.set_download_concurrency(download_concurrency)
     save_settings()
     _actor = (auth_current_user(request) or {}).get("username") or "system"
-    append_audit_log(_actor, "system.settings", "Updated system settings")
+    append_audit_log(_actor, "system.settings", "Updated system settings"
+                     + (f" (concurrent downloads: {download_concurrency})" if download_concurrency is not None else ""))
     return web.json_response({"ok": True})
 def playback_admin_payload(refresh_encoders=False):
     available = _playback.detect_encoders(refresh=refresh_encoders)
@@ -9596,7 +9625,18 @@ async def initial_sync():
         logger.warning("Initial sync skipped because Telegram is not configured. Complete first-run setup and restart.")
         return
     sources = enabled_video_sources()
-    logger.info("Starting initial sync for sources: %s", sources)
+    logger.info("Starting initial sync for sources: %s (up to %s downloads at once)", sources, sem.limit)
+    # Sources are scanned one after another, but each one's downloads run side by side, up to the
+    # Concurrent downloads setting. The next source starts scanning while the last downloads finish.
+    batch = _sources.DownloadBatch(process_message)
+    try:
+        await _initial_sync_sources(sources, batch)
+        await batch.drain()
+    except BaseException:
+        await batch.cancel()
+        raise
+    logger.info("Initial sync finished: %s download(s) started", batch.submitted)
+async def _initial_sync_sources(sources, batch):
     for source_ref in sources:
         wait = _sources.flood_wait_remaining()
         if wait > 0:
@@ -9615,15 +9655,17 @@ async def initial_sync():
             logger.info("Syncing source %s (%s)", source_ref, title)
             max_messages = parse_source_limit(profile.get("max_messages_per_run"), default=0, maximum=100000)
             async for msg in client.iter_messages(entity, limit=max_messages or None):
+                if _sources.flood_wait_remaining() > 0:
+                    break   # a download hit a FloodWait; the check at the top of the loop stops the sync
                 if message_matches_source_media_filter(msg, profile):
-                    await process_message(msg, source_ref=source_ref, source_title=title)
+                    await batch.submit(msg, source_ref=source_ref, source_title=title)
         except _sources.SourceResolveSkipped as e:
             logger.warning("Initial sync skipped source %s: %s", source_ref, e)
         except Exception as e:
             if _sources.note_flood_wait(e, source_ref) is not None:
                 continue   # the check at the top of the loop stops the sync
             logger.exception("Initial sync failed for source %s: %s", source_ref, e)
-    logger.info("Initial sync complete")
+    logger.info("Initial sync: all sources scanned")
 # ================= MAIN =================
 async def main():
     ensure_directory(get_download_directory())

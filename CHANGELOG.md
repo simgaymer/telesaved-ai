@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Concurrent downloads.** TeleSaved now downloads several Telegram files at once, **3 by default**. Before, the startup sync and Sources-page backfills waited for each file to finish before starting the next, so they downloaded one file at a time even with many sources. Only new messages arriving live could overlap, and those were capped at 2, a limit fixed in the code.
+  - **Administration → System → Concurrent downloads** sets the limit, from 1 to 10. It applies at once, without a restart, and counts every download together: the startup sync, every backfill and new messages. The page also shows how many files are downloading and how many are waiting.
+  - `TELESAVED_DOWNLOAD_CONCURRENCY` sets the starting value for an install that hasn't saved the setting yet.
+  - The startup sync still scans sources one after another, but each source's files download side by side. The next source starts scanning while the last downloads finish. A scan only reads as many messages ahead as it can download.
+  - **FloodWait:** a FloodWait during a download is now recorded like one during a source lookup. Downloads that haven't started are skipped until it passes, and the sync or backfill stops early. If Telegram asks TeleSaved to wait often, lower the setting.
+  - A message that the live handler and a sync reach at the same moment is downloaded only once.
+  - `GET /api/admin/system` returns `download_concurrency`, its allowed range, `downloads_active` and `downloads_waiting`. `POST /api/admin/system` accepts `download_concurrency`.
+
 ## 5.1.0 — Videos play with a picture in every browser
 
 - **Browser playback copies.** Videos whose codec browsers can't always decode now play with a picture everywhere. TeleSaved makes a second, H.264 copy of such videos, and every player uses it: Review Studio, ▶ Open, ▶ Play and scene links. The original stays untouched and is still what downloads, search, AI analysis and `telesaved-migrate` use.

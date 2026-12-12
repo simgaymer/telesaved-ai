@@ -23,7 +23,158 @@ logger = logging.getLogger(__name__)
 # Module-level globals owned by this module.
 # app.py aliases these after _bind() so external callsites work unchanged.
 # ---------------------------------------------------------------------------
-sem = asyncio.Semaphore(2)
+# ---------------------------------------------------------------------------
+# Concurrent downloads
+#
+# Every Telegram file download takes a slot from ``sem``. The limit is the
+# "Concurrent downloads" system setting (default 3, at most 10). Each download
+# is a separate file request on the owner's one Telegram account, and Telegram's
+# flood limits are per account, so the cap stays low on purpose.
+# ---------------------------------------------------------------------------
+DOWNLOAD_CONCURRENCY_DEFAULT = 3
+DOWNLOAD_CONCURRENCY_MIN = 1
+DOWNLOAD_CONCURRENCY_MAX = 10
+
+
+def clean_download_concurrency(value, default=DOWNLOAD_CONCURRENCY_DEFAULT):
+    """A whole number of concurrent downloads inside the allowed range; bad values give ``default``."""
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(DOWNLOAD_CONCURRENCY_MIN, min(DOWNLOAD_CONCURRENCY_MAX, number))
+
+
+class DownloadLimiter:
+    """Like ``asyncio.Semaphore``, but its limit can change while downloads are running.
+
+    Raising the limit wakes waiting downloads at once. Lowering it never interrupts a
+    running download; new ones wait until the number running drops below the new limit.
+    """
+
+    def __init__(self, limit=DOWNLOAD_CONCURRENCY_DEFAULT):
+        self._limit = clean_download_concurrency(limit)
+        self._active = 0
+        self._waiters = []
+
+    @property
+    def limit(self):
+        return self._limit
+
+    @property
+    def active(self):
+        return self._active
+
+    @property
+    def waiting(self):
+        return sum(1 for fut in self._waiters if not fut.done())
+
+    def set_limit(self, limit):
+        self._limit = clean_download_concurrency(limit)
+        self._wake()
+        return self._limit
+
+    def _wake(self):
+        free = self._limit - self._active
+        for fut in list(self._waiters):
+            if free <= 0:
+                break
+            if not fut.done():
+                fut.set_result(None)
+                free -= 1
+
+    async def acquire(self):
+        while self._active >= self._limit:
+            fut = asyncio.get_running_loop().create_future()
+            self._waiters.append(fut)
+            try:
+                await fut
+            except asyncio.CancelledError:
+                # A wake-up this task can no longer use goes to the next waiter.
+                self._wake()
+                raise
+            finally:
+                if fut in self._waiters:
+                    self._waiters.remove(fut)
+        self._active += 1
+
+    def release(self):
+        self._active = max(0, self._active - 1)
+        self._wake()
+
+    async def __aenter__(self):
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *exc):
+        self.release()
+        return False
+
+
+sem = DownloadLimiter(DOWNLOAD_CONCURRENCY_DEFAULT)
+_downloads_inflight: set = set()   # message keys being handled, so one message never downloads twice
+
+
+def set_download_concurrency(limit):
+    """Apply the Concurrent downloads setting. Takes effect immediately, no restart."""
+    applied = sem.set_limit(limit)
+    logger.info("Concurrent downloads set to %s", applied)
+    return applied
+
+
+class DownloadBatch:
+    """Runs one scan's downloads side by side, up to the concurrent-downloads limit.
+
+    A scan (startup sync, a Sources-page backfill) reads messages one at a time and
+    hands each one to ``submit``. ``submit`` returns as soon as the download has
+    started, unless the batch already has ``limit`` downloads in progress; then it
+    waits for one to finish. So the scan reads ahead only as far as it can download,
+    and nothing piles up in memory. ``drain`` waits for the rest.
+    """
+
+    def __init__(self, process, limiter=None):
+        self._process = process
+        self._limiter = limiter or sem
+        self._tasks: set = set()
+        self.submitted = 0
+        self.errors = 0
+
+    @property
+    def running(self):
+        return len(self._tasks)
+
+    async def submit(self, message, source_ref="me", source_title="Saved Messages"):
+        if is_message_already_seen(message) or message_unique_id(message) in _downloads_inflight:
+            return False
+        while self._tasks and len(self._tasks) >= max(1, self._limiter.limit):
+            await asyncio.wait(set(self._tasks), return_when=asyncio.FIRST_COMPLETED)
+        task = asyncio.create_task(self._run(message, source_ref, source_title))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        self.submitted += 1
+        return True
+
+    async def _run(self, message, source_ref, source_title):
+        try:
+            await self._process(message, source_ref=source_ref, source_title=source_title)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.errors += 1
+            logger.exception("Download of message %s from %s failed: %s",
+                             getattr(message, "id", "?"), source_ref, e)
+
+    async def drain(self):
+        while self._tasks:
+            await asyncio.wait(set(self._tasks))
+
+    async def cancel(self):
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
 
 _cfg: dict = {}
 
@@ -760,21 +911,36 @@ async def run_source_pipeline_job(job_id, source_ref, options=None):
         update_job(job_id, total=max_messages, current=title, note="Scanning Telegram source")
         scanned = 0
         candidates = 0
-        async for msg in client.iter_messages(entity, limit=max_messages):
-            scanned += 1
-            await wait_job_if_paused(job_id)
-            if job_cancel_requested(job_id):
-                finish_job(job_id, "cancelled", f"Cancelled after {scanned} scanned")
-                return
-            update_job(job_id, processed=scanned, total=max_messages, current=f"{title} message {getattr(msg, 'id', '')}", note=f"Scanned {scanned}; candidates {candidates}")
-            if not message_matches_source_media_filter(msg, profile):
-                continue
-            allowed, _ = source_allows_message(msg, profile)
-            if not allowed:
-                continue
-            candidates += 1
-            await process_message(msg, source_ref=source_ref, source_title=title)
-        finish_job(job_id, "complete", f"Pipeline complete. Scanned {scanned}; video candidates{candidates}.")
+        # Downloads run side by side, up to the Concurrent downloads setting (DownloadBatch).
+        batch = DownloadBatch(_cfg.get("process_message") or process_message)
+        try:
+            async for msg in client.iter_messages(entity, limit=max_messages):
+                scanned += 1
+                await wait_job_if_paused(job_id)
+                if job_cancel_requested(job_id):
+                    await batch.cancel()
+                    finish_job(job_id, "cancelled", f"Cancelled after {scanned} scanned")
+                    return
+                flood_wait = flood_wait_remaining()
+                if flood_wait > 0:
+                    await batch.drain()
+                    finish_job(job_id, "failed", f"Telegram asked TeleSaved to wait {flood_wait}s (FloodWait) "
+                               f"after {scanned} scanned; try again later")
+                    return
+                update_job(job_id, processed=scanned, total=max_messages, current=f"{title} message {getattr(msg, 'id', '')}", note=f"Scanned {scanned}; candidates {candidates}; downloading {batch.running}")
+                if not message_matches_source_media_filter(msg, profile):
+                    continue
+                allowed, _ = source_allows_message(msg, profile)
+                if not allowed:
+                    continue
+                candidates += 1
+                await batch.submit(msg, source_ref=source_ref, source_title=title)
+            update_job(job_id, note=f"Scanned {scanned}; waiting for {batch.running} download(s) to finish")
+            await batch.drain()
+        except BaseException:
+            await batch.cancel()
+            raise
+        finish_job(job_id, "complete", f"Pipeline complete. Scanned {scanned}; video candidates {candidates}.")
     except SourceResolveSkipped as e:
         logger.warning("Source pipeline for %s not started: %s", source_ref, e)
         finish_job(job_id, "failed", str(e))
@@ -872,6 +1038,18 @@ async def run_telegram_metadata_backfill_job(job_id, limit=500):
 # ================= DOWNLOAD / INGEST =================
 
 async def process_message(message, source_ref="me", source_title="Saved Messages"):
+    # The live handler and a sync can meet the same message; only the first one downloads it.
+    message_key = message_unique_id(message)
+    if message_key in _downloads_inflight:
+        return None
+    _downloads_inflight.add(message_key)
+    try:
+        return await _process_message(message, source_ref=source_ref, source_title=source_title)
+    finally:
+        _downloads_inflight.discard(message_key)
+
+
+async def _process_message(message, source_ref="me", source_title="Saved Messages"):
     state_ids = _cfg["state_ids"]
     state_hashes = _cfg["state_hashes"]
     tags = _cfg["tags"]
@@ -926,6 +1104,12 @@ async def process_message(message, source_ref="me", source_title="Saved Messages
         finish_job(job_id, "skipped", download_control.get("reason", "Downloads paused"))
         return
     async with sem:
+        flood_wait = flood_wait_remaining()
+        if flood_wait > 0:
+            # Telegram asked this account to wait; another file request now would extend the ban.
+            logger.info("Download skipped for message %s: Telegram FloodWait, %ss left", message.id, flood_wait)
+            finish_job(job_id, "skipped", f"Telegram asked TeleSaved to wait {flood_wait}s (FloodWait)")
+            return
         refresh_storage_download_mode()
         if download_control.get("mode") != "running":
             logger.info(
@@ -957,7 +1141,7 @@ async def process_message(message, source_ref="me", source_title="Saved Messages
             "updated_at": datetime.now().isoformat(timespec="seconds"),
             "note": f"Preparing download to {folder}"
         }
-        set_download_status(message.id, status)
+        set_download_status(message_key, status)
         logger.info("Starting download for message %s into %s", message.id, folder)
         def progress_callback(current, total):
             status["status"] = "downloading"
@@ -977,7 +1161,7 @@ async def process_message(message, source_ref="me", source_title="Saved Messages
                 status["note"] = download_control.get("reason", "Downloads paused")
                 status["updated_at"] = datetime.now().isoformat(timespec="seconds")
                 record_download_history(dict(status))
-                clear_download_status(message.id)
+                clear_download_status(message_key)
                 finish_job(job_id, "paused", status["note"])
                 return
             update_job(job_id, current=f"message {message.id}", note="Starting Telegram download")
@@ -986,7 +1170,7 @@ async def process_message(message, source_ref="me", source_title="Saved Messages
                 status["status"] = "failed"
                 status["note"] = "No file downloaded"
                 record_download_history(dict(status))
-                clear_download_status(message.id)
+                clear_download_status(message_key)
                 finish_job(job_id, "failed", status["note"])
                 return
             refresh_storage_download_mode()
@@ -1008,7 +1192,7 @@ async def process_message(message, source_ref="me", source_title="Saved Messages
                 status["status"] = "duplicate"
                 status["note"] = "Duplicate file removed"
                 record_download_history(dict(status))
-                clear_download_status(message.id)
+                clear_download_status(message_key)
                 finish_job(job_id, "duplicate", "Duplicate file removed")
                 return
             try:
@@ -1082,8 +1266,13 @@ async def process_message(message, source_ref="me", source_title="Saved Messages
             status["status"] = "failed"
             status["note"] = str(e)
             status["updated_at"] = datetime.now().isoformat(timespec="seconds")
-            logger.exception("Download/processing failed for message %s", message.id)
-            finish_job(job_id, "failed", str(e))
+            flood = note_flood_wait(e, source_ref)
+            if flood is not None:
+                status["note"] = f"Telegram asked TeleSaved to wait {flood}s (FloodWait)"
+                logger.warning("Download of message %s stopped by a Telegram FloodWait of %ss", message.id, flood)
+            else:
+                logger.exception("Download/processing failed for message %s", message.id)
+            finish_job(job_id, "failed", status["note"])
         finally:
             record_download_history(dict(status))
-            clear_download_status(message.id)
+            clear_download_status(message_key)

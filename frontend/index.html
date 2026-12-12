@@ -4454,7 +4454,8 @@
       try {
         // Only send what this page edits. video_sources is managed on the Sources page; sending it
         // from a text box would collapse the list into one malformed source.
-        const body = { auto_refresh: String(settings.auto_refresh), download_directory: settings.download_directory };
+        const body = { auto_refresh: String(settings.auto_refresh), download_directory: settings.download_directory,
+                       download_concurrency: Number(settings.download_concurrency) };
         await api("/api/admin/system", { method: "POST", body: JSON.stringify(body) });
         onToast("Settings saved");
       }
@@ -4477,6 +4478,19 @@
           <div style={{marginBottom:12}}>
             <label className="field-label">Download directory</label>
             <input className="field" type="text" value={settings.download_directory || ""} onChange={e => setS("download_directory", e.target.value)} />
+          </div>
+          <div style={{marginBottom:12}}>
+            <label className="field-label">Concurrent downloads</label>
+            <input className="field" type="number" style={{maxWidth:120}}
+              min={settings.download_concurrency_min || 1} max={settings.download_concurrency_max || 10} step="1"
+              value={settings.download_concurrency ?? 3}
+              onChange={e => setS("download_concurrency", e.target.value)} />
+            <div style={{fontSize:12,color:"var(--muted)",marginTop:4}}>
+              How many Telegram files download at the same time, across all sources ({settings.download_concurrency_min || 1}–{settings.download_concurrency_max || 10}, default 3).
+              Applies at once, no restart. Every download uses your one Telegram account, so a high number can make Telegram
+              ask TeleSaved to wait (FloodWait); if that happens, lower it.
+              {typeof settings.downloads_active === "number" && <> Now: {settings.downloads_active} downloading, {settings.downloads_waiting} waiting.</>}
+            </div>
           </div>
           <div>
             <label className="field-label">Video sources (edit on the Sources page)</label>
