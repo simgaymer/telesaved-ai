@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.2.0 — Download several Telegram files at once
 
 - **Concurrent downloads.** TeleSaved now downloads several Telegram files at once, **3 by default**. Before, the startup sync and Sources-page backfills waited for each file to finish before starting the next, so they downloaded one file at a time even with many sources. Only new messages arriving live could overlap, and those were capped at 2, a limit fixed in the code.
   - **Administration → System → Concurrent downloads** sets the limit, from 1 to 10. It applies at once, without a restart, and counts every download together: the startup sync, every backfill and new messages. The page also shows how many files are downloading and how many are waiting.
