@@ -57,6 +57,13 @@ doesn't set
 Default:
 .IR /mnt/rda1/.vault/telesaved .
 .TP
+.B TELESAVED_DOWNLOAD_CONCURRENCY
+How many Telegram files download at the same time, from 1 to 10, used until
+.B Concurrent downloads
+is saved under Administration \(-> System. The saved setting takes precedence.
+Default:
+.BR 3 .
+.TP
 .BR TELESAVED_API_ID ", " TELESAVED_API_HASH
 Telegram API credentials, used only when
 .I config.json
