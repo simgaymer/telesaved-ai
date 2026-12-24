@@ -160,7 +160,8 @@ async def show(tab, name, text, area=".main"):
         await tab.locator(area).get_by_text(text).first.wait_for()
     except Exception:
         # A crash empties the whole window, so report now: later pages would only repeat it.
-        shown = (await tab.locator("body").inner_text())[:300]
+        place = tab.locator(area)
+        shown = (await (place if await place.count() else tab.locator("body")).inner_text())[:300]
         tab.watcher.problems.append(f"[{name}] never showed {text!r}; the window shows: {shown!r}")
         report(tab)
     await tab.wait_for_load_state("networkidle")
@@ -196,7 +197,7 @@ async def test_every_page_opens_without_errors(tab, site, library, make_user, ap
 async def test_a_video_opens_with_all_its_tabs(tab, site, library, make_user):
     await sign_in(tab, site, make_user)
     tab.watcher.where = "video"
-    await tab.locator(".vcard").first.click()
+    await tab.locator(".vcard-title").first.click()  # the middle of a card holds Open and Delete
     await show(tab, "video", "Applied tags")
     buttons = tab.locator(".detail-tab")
     assert await buttons.all_inner_texts() == list(DETAIL_TABS), "add the new tab to DETAIL_TABS"
