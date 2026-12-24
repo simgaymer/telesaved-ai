@@ -39,6 +39,7 @@ Completed bundle roadmap:
 | 5.0.1 | Source lookups are cached and capped at 5 automatic tries per run, FloodWait is honoured, and the Sources page has Retry now |
 | 5.1.0 | Review Studio names the codec when a browser can't show a video's picture; browser playback copies (H.264, GPU or CPU encoded) for HEVC and other hard-to-play videos |
 | 5.2.0 | Concurrent downloads (default 3, 1–10 in System settings): startup sync and backfills download side by side; a FloodWait during a download stops further downloads |
+| 5.2.1 | Security fix: media routes serve only library videos and the files made from them, never TeleSaved's own files |
 
 Recommended next priorities:
 
