@@ -1,0 +1,249 @@
+"""Opens every page of the web interface in a real browser (Epic 7, Story 7.2).
+
+Each page must show its own content without console errors, exceptions or failed requests to
+TeleSaved. Synthetic data only. Uses the installed Chrome through Playwright, in a fresh profile;
+skipped when either is missing, except in CI, where that is a failure.
+"""
+
+import os
+import shutil
+
+import pytest
+
+IN_CI = bool(os.environ.get("CI"))
+if not IN_CI:
+    pytest.importorskip("playwright", reason="pip install -r requirements-dev.txt to run the browser tests")
+
+VIDEO = "zz-browser/synthetic__clip #1.mp4"
+VIDEO_NAME = "synthetic__clip #1.mp4"
+PASSWORD = "correct-horse-1"
+
+# Sidebar label -> (address, text only that page shows). A sidebar entry missing here fails the test.
+PAGES = {
+    "Library": ("#/library", VIDEO_NAME),
+    "Watch Later": ("#/watch-later", VIDEO_NAME),
+    "Personal": ("#/personal", VIDEO_NAME),
+    "Collections": ("#/collections", "📂 Collections"),
+    "Trash": ("#/trash", "🗑 Trash"),
+    "Downloads": ("#/downloads", "⬇ Downloads"),
+    "Jobs": ("#/jobs", "⚙ Jobs"),
+    "Dashboard": ("#/admin/dashboard", "Total Videos"),
+    "Sources": ("#/admin/sources", "Add from Telegram"),
+    "Review Studio": ("#/admin/review", VIDEO_NAME),
+    "Tag Management": ("#/admin/tags", "AI Tag Studio"),
+    "Users & Groups": ("#/admin/users", "zzadmin"),
+    "Identity": ("#/admin/identity", "Issuer URL"),
+    "System": ("#/admin/system", "Browser playback copies"),
+    "Logs": ("#/admin/logs", "Audit Log"),
+}
+# Buttons that switch tabs inside a page -> text only that tab shows.
+INNER_TABS = {
+    "Tag Management": {
+        "Suggestions": "No pending suggestions",
+        "Learning": "Trains a small model per tag",
+        "Scoring": "Full rescore",
+        "Display mappings": "Which display tag each NudeNet signal value shows as",
+        "Prepare for learning": "Prepare your library for learning",
+    },
+    "Logs": {"Feedback": "zz synthetic feedback", "Audit Log": "zz.synthetic"},
+}
+DETAIL_TABS = {
+    "Tags": "Applied tags",
+    "Audio": "No transcript yet",
+    "Scenes": "Synthetic opening",
+    "Similar": "No similar videos found",
+    "Info": "Hash (SHA256)",
+}
+
+
+class Watcher:
+    """Collects everything that went wrong in a browser tab, labelled with the page it happened on."""
+
+    def __init__(self, page, origin):
+        self.where, self.problems = "start", []
+        page.on("pageerror", lambda e: self._add(f"exception: {e}"))
+        page.on("console", lambda m: m.type == "error" and self._add(f"console error: {m.text}"))
+        page.on("response", lambda r: r.url.startswith(origin) and r.status >= 400
+                and self._add(f"HTTP {r.status}: {r.request.method} {r.url[len(origin):]}"))
+        # Leaving a page cancels its running requests, which is not a failure.
+        page.on("requestfailed", lambda r: "ERR_ABORTED" not in (r.failure or "")
+                and self._add(f"request failed: {r.url} ({r.failure})"))
+
+    def _add(self, text):
+        self.problems.append(f"[{self.where}] {text}")
+
+
+@pytest.fixture
+async def chrome():
+    from playwright.async_api import Error, async_playwright
+
+    async with async_playwright() as p:
+        try:
+            browser = await p.chromium.launch(channel="chrome")
+        except Error as e:
+            if IN_CI:
+                raise
+            pytest.skip(f"Chrome is not available: {str(e).splitlines()[0]}")
+        yield browser
+        await browser.close()
+
+
+@pytest.fixture
+async def site(aiohttp_server, app_module, fresh_auth, monkeypatch):
+    """The real app on a local port, as a configured server."""
+    from conftest import build_web_app
+
+    monkeypatch.setattr(app_module, "api_id", 1)
+    monkeypatch.setattr(app_module, "api_hash", "synthetic")
+    monkeypatch.setattr(app_module, "CONFIG_MISSING", False)
+    server = await aiohttp_server(build_web_app(app_module))
+    return str(server.make_url("")).rstrip("/")
+
+
+@pytest.fixture
+async def tab(chrome, site):
+    page = await chrome.new_page()
+    page.set_default_timeout(15000)
+    page.watcher = Watcher(page, site)
+    return page
+
+
+@pytest.fixture
+def library(app_module, monkeypatch):
+    """One synthetic video with everything the pages can show."""
+    app = app_module
+    files = {
+        os.path.join(app.get_download_directory(), VIDEO): b"\x00synthetic",
+        app.thumb_abs_path_for_file(VIDEO): b"\xff\xd8synthetic",
+        app.preview_abs_path_for_file(VIDEO): b"GIF89a synthetic",
+        app.scene_abs_path_for_file(VIDEO, 1): b"\xff\xd8synthetic",
+        os.path.join(app.FRAME_PATH, VIDEO_NAME, "frame_001.jpg"): b"\xff\xd8synthetic",
+    }
+    for path, data in files.items():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+    monkeypatch.setattr(app, "probe_media_info", lambda path: {
+        "container": "mp4", "video_codec": "h264", "audio_codec": "aac", "width": 640, "height": 360,
+        "pix_fmt": "yuv420p", "browser_support": "ok"})
+    monkeypatch.setattr(app._playback, "detect_encoders", lambda *a, **k: {"libx264": True})
+    monkeypatch.setitem(app.feedback_data, "history", [{"message": "zz synthetic feedback", "path": VIDEO}])
+    app.tags[VIDEO] = ["Clip"]
+    app.scores_store[VIDEO] = {"Clip": 0.42}
+    app.metadata_store[VIDEO] = {
+        "source_ref": "me",
+        "rule_review_flags": [{"rule_id": "zz", "rule_name": "zz", "flagged_at": "x"}],
+        "watch_later": True, "favorite": True, "rating": 4,
+        "scene_timeline": {"scene_count": 1, "scenes": [
+            {"index": 1, "time": 0.0, "time_human": "0:00", "duration_human": "0:05", "title": "Synthetic opening",
+             "thumbnail_file": app.scene_rel_path_for_file(VIDEO, 1), "thumbnail_url": app.scene_url_for_file(VIDEO, 1)}]},
+    }
+    yield VIDEO
+    for store in (app.tags, app.scores_store, app.metadata_store):
+        store.pop(VIDEO, None)
+    for path in files:
+        if os.path.exists(path):
+            os.remove(path)
+    shutil.rmtree(os.path.join(app.FRAME_PATH, VIDEO_NAME), ignore_errors=True)
+
+
+async def sign_in(tab, site, make_user):
+    token = make_user("Admin", username="zzadmin", password=PASSWORD)
+    await tab.context.add_cookies([{"name": "telesaved_auth_token", "value": token, "url": site}])
+    await tab.goto(site + "/")
+    await tab.locator(".sidebar").wait_for()
+
+
+async def show(tab, name, text, area=".main"):
+    """Wait for the page's own text, then for its requests to finish."""
+    try:
+        await tab.locator(area).get_by_text(text).first.wait_for()
+    except Exception:
+        # A crash empties the whole window, so report now: later pages would only repeat it.
+        place = tab.locator(area)
+        shown = (await (place if await place.count() else tab.locator("body")).inner_text())[:300]
+        tab.watcher.problems.append(f"[{name}] never showed {text!r}; the window shows: {shown!r}")
+        report(tab)
+    await tab.wait_for_load_state("networkidle")
+
+
+def report(tab):
+    assert not tab.watcher.problems, "\n" + "\n".join(tab.watcher.problems)
+
+
+async def click_tabs(tab, name, buttons, expected):
+    for label, text in expected.items():
+        tab.watcher.where = f"{name} > {label}"
+        await buttons.filter(has_text=label).first.click()
+        await show(tab, tab.watcher.where, text)
+
+
+async def test_every_page_opens_without_errors(tab, site, library, make_user, app_module):
+    app_module.append_audit_log("zzadmin", "zz.synthetic", "synthetic audit entry")
+    await sign_in(tab, site, make_user)
+    nav = tab.locator(".sidebar button.nav-item")
+    labels = [text.split("\n")[-1].strip() for text in await nav.all_inner_texts()]
+    assert sorted(labels) == sorted([*PAGES, "Sign Out"]), "the sidebar and PAGES differ: add the new page to PAGES"
+
+    for name, (address, text) in PAGES.items():
+        tab.watcher.where = name
+        await nav.filter(has_text=name).first.click()
+        assert tab.url == f"{site}/{address}"
+        await show(tab, name, text)
+        await click_tabs(tab, name, tab.locator(".main button.btn-sm"), INNER_TABS.get(name, {}))
+    report(tab)
+
+
+async def test_a_video_opens_with_all_its_tabs(tab, site, library, make_user):
+    await sign_in(tab, site, make_user)
+    tab.watcher.where = "video"
+    await tab.locator(".vcard-title").first.click()  # the middle of a card holds Open and Delete
+    await show(tab, "video", "Applied tags")
+    buttons = tab.locator(".detail-tab")
+    assert await buttons.all_inner_texts() == list(DETAIL_TABS), "add the new tab to DETAIL_TABS"
+    await click_tabs(tab, "video", buttons, DETAIL_TABS)
+    # The address opens the same video directly, as a bookmark does.
+    await tab.reload()
+    await show(tab, "video by address", VIDEO_NAME)
+    report(tab)
+
+
+async def test_sign_in_and_out(tab, site, library, make_user):
+    make_user("Admin", username="zzadmin", password=PASSWORD)
+    tab.watcher.where = "sign in"
+    await tab.goto(site + "/")
+    await tab.locator("input[autocomplete=username]").fill("zzadmin")
+    await tab.locator("input[autocomplete=current-password]").fill(PASSWORD)
+    await tab.get_by_role("button", name="Sign In").click()
+    await show(tab, "sign in", VIDEO_NAME)
+    tab.watcher.where = "sign out"
+    await tab.get_by_role("button", name="Sign Out").click()
+    await show(tab, "sign out", "Password", area=".login-card")
+    report(tab)
+
+
+async def test_first_run_asks_for_an_admin_account(tab, site):
+    tab.watcher.where = "first run"
+    await tab.goto(site + "/")
+    await show(tab, "first run", "create your admin account", area=".login-card")
+    report(tab)
+
+
+async def test_setup_wizard_steps(tab, site, app_module, monkeypatch):
+    monkeypatch.setattr(app_module, "CONFIG_MISSING", True)
+    tab.watcher.where = "setup wizard"
+    await tab.goto(site + "/")
+    card = ".wizard-card"
+    await show(tab, "setup wizard", "Welcome to TeleSaved AI", area=card)
+    await tab.get_by_role("button", name="Get Started").click()
+    await tab.get_by_placeholder("12345678", exact=True).fill("1")
+    await tab.get_by_placeholder("abc123...").fill("synthetic")
+    await tab.get_by_role("button", name="Skip validation").click()
+    await show(tab, "setup wizard", "Media Storage Path", area=card)
+    await tab.get_by_role("button", name="Next").click()
+    # Stops here: Complete Setup would write a real config.json.
+    await show(tab, "setup wizard", "Create Admin Account", area=card)
+    # The wizard asks for free disk space from a route that doesn't exist yet, and copes without it.
+    tab.watcher.problems = [p for p in tab.watcher.problems if "/api/setup/disk-space" not in p
+                            and "status of 401" not in p]
+    report(tab)

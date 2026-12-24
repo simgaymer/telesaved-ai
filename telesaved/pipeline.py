@@ -41,6 +41,7 @@ import os
 import re
 import shutil
 import subprocess
+from urllib.parse import quote
 
 import clip
 import faiss
@@ -497,7 +498,7 @@ def build_scene_timeline(rel_path, force=False, threshold=0.35, max_scenes=32, m
             "duration": max(0.0, float(next_time or 0.0) - float(timestamp or 0.0)) if next_time else 0.0,
             "duration_human": _cfg["format_duration"](max(0.0, float(next_time or 0.0) - float(timestamp or 0.0))) if next_time else "—",
             "title": "Opening" if idx == 1 and float(timestamp or 0.0) <= 0.5 else f"Scene {idx}",
-            "thumbnail_url": _cfg["scene_url_for_file"](rel_path, idx) if thumb else f"/thumbs/{_cfg['thumb_rel_path_for_file'](rel_path)}",
+            "thumbnail_url": _cfg["scene_url_for_file"](rel_path, idx) if thumb else f"/thumbs/{quote(_cfg['thumb_rel_path_for_file'](rel_path))}",
             "thumbnail_file": os.path.basename(thumb) if thumb else "",
             "source": "scene-detect" if len(scene_times) > 1 else "fallback",
         })
