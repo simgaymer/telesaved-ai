@@ -222,28 +222,58 @@ async def test_sign_in_and_out(tab, site, library, make_user):
     report(tab)
 
 
-async def test_first_run_asks_for_an_admin_account(tab, site):
+async def test_first_run_creates_the_admin_account(tab, site):
     tab.watcher.where = "first run"
     await tab.goto(site + "/")
     await show(tab, "first run", "create your admin account", area=".login-card")
+    await tab.locator("input[autocomplete=username]").fill("zzadmin")
+    await tab.locator("input[autocomplete=new-password]").fill(PASSWORD)
+    await tab.get_by_role("button", name="Create Account & Sign In").click()
+    await tab.locator(".sidebar").wait_for()
+    await tab.wait_for_load_state("networkidle")
     report(tab)
 
 
-async def test_setup_wizard_steps(tab, site, app_module, monkeypatch):
+async def test_setup_wizard(tab, site, app_module, monkeypatch, tmp_path):
+    """The whole wizard: a folder that can't be used, a reload, then a second try that works."""
     monkeypatch.setattr(app_module, "CONFIG_MISSING", True)
+    monkeypatch.setattr(app_module, "SETUP_SAVED", False)
+    monkeypatch.setattr(app_module, "CONFIG_FILE", str(tmp_path / "config.json"))
+    (tmp_path / "file").write_text("")
+
+    async def fill_in(folder, account_heading):
+        await tab.goto(site + "/")
+        await show(tab, "setup wizard", "Welcome to TeleSaved AI", area=".wizard-card")
+        await tab.get_by_role("button", name="Get Started").click()
+        await tab.get_by_placeholder("12345678", exact=True).fill("1")
+        await tab.get_by_placeholder("abc123...").fill("synthetic")
+        await tab.get_by_role("button", name="Skip validation").click()
+        await show(tab, "setup wizard", "Media Storage Path", area=".wizard-card")
+        path = tab.locator(".wizard-card input")
+        assert await path.input_value() == app_module.BASE_PATH
+        await path.fill(str(folder))
+        await tab.get_by_role("button", name="Next").click()
+        await show(tab, "setup wizard", account_heading, area=".wizard-card")
+        await tab.locator("input[autocomplete=username]").fill("zzadmin")
+        await tab.locator("input[autocomplete=new-password]").fill(PASSWORD)
+        await tab.get_by_role("button", name="Complete Setup").click()
+
     tab.watcher.where = "setup wizard"
-    await tab.goto(site + "/")
-    card = ".wizard-card"
-    await show(tab, "setup wizard", "Welcome to TeleSaved AI", area=card)
-    await tab.get_by_role("button", name="Get Started").click()
-    await tab.get_by_placeholder("12345678", exact=True).fill("1")
-    await tab.get_by_placeholder("abc123...").fill("synthetic")
-    await tab.get_by_role("button", name="Skip validation").click()
-    await show(tab, "setup wizard", "Media Storage Path", area=card)
-    await tab.get_by_role("button", name="Next").click()
-    # Stops here: Complete Setup would write a real config.json.
-    await show(tab, "setup wizard", "Create Admin Account", area=card)
-    # The wizard asks for free disk space from a route that doesn't exist yet, and copes without it.
-    tab.watcher.problems = [p for p in tab.watcher.problems if "/api/setup/disk-space" not in p
-                            and "status of 401" not in p]
+    await fill_in(tmp_path / "file" / "data", "Create Admin Account")
+    await show(tab, "setup wizard", "Can't create the folder", area=".wizard-card")
+    problems = tab.watcher.problems
+    assert len(problems) == 2 and "HTTP 400: POST /api/setup/save" in " ".join(problems), problems
+    problems.clear()
+
+    await fill_in(tmp_path / "data", "Sign In as Admin")
+    await show(tab, "setup wizard", "Settings saved", area=".wizard-card")
+    assert (tmp_path / "config.json").exists() and (tmp_path / "data" / "auth.json").exists()
+    await tab.reload()
+    await show(tab, "setup wizard", "Settings saved", area=".wizard-card")
+
+    # What a restart changes; the page notices by itself.
+    monkeypatch.setattr(app_module, "CONFIG_MISSING", False)
+    monkeypatch.setattr(app_module, "SETUP_SAVED", False)
+    await tab.locator(".sidebar").wait_for()
+    await tab.wait_for_load_state("networkidle")
     report(tab)

@@ -486,6 +486,8 @@ SERVICE="telesaved.service"
 
 systemctl stop "$SERVICE" >/dev/null 2>&1 || true
 restart_service() {
+    # This runs as root, but the service must be able to write to its Telegram session.
+    chown telesaved:telesaved "$APP_DIR"/telesaved_session* 2>/dev/null || true
     systemctl start "$SERVICE" >/dev/null 2>&1 || true
 }
 trap restart_service EXIT

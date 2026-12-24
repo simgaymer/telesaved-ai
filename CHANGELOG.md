@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Fixed: the setup wizard can now be completed on a new server.** Servers that are already set up aren't affected.
+  - It saved the settings before creating the admin account, but only an admin may save them, so the last step always failed. It now creates the account first. If saving then fails, for example because of the folder, you can correct it and try again, even after reloading the page.
+  - After saving, it says how to connect Telegram and restart, then continues by itself. Before, it would have stayed on the last step.
+  - The admin account is also written to the folder you choose. It was only in the folder TeleSaved started with, so it would have been missing after the restart. If the chosen folder already has accounts, they are kept.
+  - Without a `config.json`, TeleSaved starts in `/opt/telesaved/media` if it can't write to its default folder. Before, it stopped before it could show the wizard.
+- **Fixed: after a first `sudo telesaved-telegram-login`, the service can write to its Telegram session.** The command runs as root and left the new session file owned by root.
+- **Fixed: "Create Account & Sign In" creates the account.** On a server with a `config.json` but no accounts, that page only tried to sign in, so it always failed.
 - **Fixed: videos with `#`, `?` or `%` in their name now show their thumbnail and preview.** Their image addresses weren't escaped, so the browser cut them off at that character. Renaming a video in TeleSaved could put `#` or `%` in its name.
 - **Tests:** a browser test now opens every page of the interface and fails on console errors, exceptions and failed requests. A sidebar page it doesn't know about fails it too.
 

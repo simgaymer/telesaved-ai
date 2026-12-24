@@ -89,9 +89,13 @@ On first launch with no `config.json`, TeleSaved automatically shows the setup w
 1. **Welcome** — legal disclaimer acknowledgement.
 2. **Credentials** — Telegram API ID, API hash, and phone number. Validated live against Telegram before advancing.
 3. **Vault path** — where downloaded media and metadata are stored.
-4. **Admin account** — username and password for the initial Admin user.
+4. **Admin account** — username and password for the initial Admin user. If an earlier attempt already created the account, sign in with it here.
 
-After completing the wizard, add a Telegram source under Administration → Sources.
+The settings take effect after a restart. The wizard's last page shows the command: `sudo telesaved-telegram-login` connects your Telegram account and restarts TeleSaved, and `sudo systemctl restart telesaved` only restarts it. The page then continues by itself.
+
+If the vault path already holds a TeleSaved library with accounts, those accounts are kept, and you sign in with one of them.
+
+After the restart, add a Telegram source under Administration → Sources.
 
 ### Air-gapped or offline installation
 
