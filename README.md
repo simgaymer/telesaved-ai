@@ -61,8 +61,9 @@ After installation:
 
 1. Open `http://SERVER_IP:8080/` in a browser.
 2. Complete the 4-step setup wizard: Welcome → Telegram credentials (validated live) → vault path → admin account.
-3. Add a Telegram source under Administration → Sources.
-4. Videos download and are processed automatically.
+3. Run `sudo telesaved-telegram-login` on the server to connect your Telegram account. It also restarts TeleSaved, which applies the settings.
+4. Add a Telegram source under Administration → Sources.
+5. Videos download and are processed automatically.
 
 The package installs man pages for the service and each command: `man telesaved`, `man telesaved-telegram-login`, `man telesaved-repair-dependencies` and `man telesaved-migrate`.
 

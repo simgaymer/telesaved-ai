@@ -49,6 +49,20 @@ INDEX_FILE = os.path.join(FRONTEND_DIR, "index.html")
 DEFAULT_BASE_PATH = os.environ.get("TELESAVED_BASE_PATH", "/mnt/rda1/.vault/telesaved")
 CONFIG_MISSING = False
 CONFIG_ERROR = ""
+SETUP_SAVED = False  # the wizard wrote config.json; it takes effect at the next start
+def first_run_base_path(default):
+    """Data folder to start in before setup: the default, or APP_DIR/media when it can't be used.
+
+    The service isn't root, so on a new server it usually can't create the default folder, and
+    without a data folder it would stop before it could show the setup wizard.
+    """
+    try:
+        os.makedirs(default, exist_ok=True)
+        if os.access(default, os.W_OK):
+            return default
+    except OSError:
+        pass
+    return os.path.join(APP_DIR, "media")
 def read_app_config():
     global CONFIG_MISSING, CONFIG_ERROR
     if os.path.exists(CONFIG_FILE):
@@ -73,6 +87,8 @@ def read_app_config():
             return {"api_id": 0, "api_hash": "", "base_path": env_base_path}
     CONFIG_MISSING = True
     CONFIG_ERROR = "config.json is missing. Complete the first-run setup wizard or create /opt/telesaved/config.json."
+    if not os.environ.get("TELESAVED_BASE_PATH", "").strip():
+        env_base_path = first_run_base_path(env_base_path)
     return {"api_id": 0, "api_hash": "", "base_path": env_base_path}
 cfg = read_app_config()
 try:
@@ -6611,7 +6627,8 @@ def setup_status_payload():
     return {
         "ok": True,
         "version": APP_VERSION,
-        "setup_required": not _configured,
+        "setup_required": not _configured and not SETUP_SAVED,
+        "restart_required": SETUP_SAVED,
         "telegram_configured": _configured,
         "config_file": CONFIG_FILE,
         "config_example_file": CONFIG_EXAMPLE_FILE,
@@ -6639,8 +6656,22 @@ def install_check_payload():
 @routes.get("/api/setup/status")
 async def api_setup_status(request):
     return web.json_response(setup_status_payload())
+def carry_accounts_to(new_base_path):
+    """Write this server's accounts to the data folder it will use after the restart.
+
+    Returns True when that folder already has accounts, which are kept: it holds an existing library.
+    """
+    target = os.path.join(new_base_path, os.path.basename(AUTH_FILE))
+    if os.path.realpath(target) == os.path.realpath(AUTH_FILE):
+        return False
+    existing = load_json(target, {})
+    if isinstance(existing, dict) and existing.get("users"):
+        return True
+    save_json(target, auth_data)
+    return False
 @routes.post("/api/setup/save")
 async def api_setup_save(request):
+    global SETUP_SAVED
     try:
         data = await request.json()
     except Exception:
@@ -6656,9 +6687,14 @@ async def api_setup_save(request):
         status=400)
     try:
         os.makedirs(new_base_path, exist_ok=True)
+    except OSError as e:
+        return web.json_response({"ok": False, "error": f"Can't create the folder {new_base_path}: {e.strerror}"},
+        status=400)
+    try:
         if not os.access(new_base_path, os.W_OK):
             return web.json_response({"ok": False, "error": f"Base path is not writable: {new_base_path}"},
             status=400)
+        accounts_kept = carry_accounts_to(new_base_path)
         payload = {"api_id": new_api_id, "api_hash": new_api_hash, "base_path": new_base_path}
         tmp = f"{CONFIG_FILE}.tmp"
         with open(tmp, "w") as f:
@@ -6668,7 +6704,8 @@ async def api_setup_save(request):
             os.chmod(CONFIG_FILE, 0o600)
         except Exception:
             pass
-        return web.json_response({"ok": True, "restart_required": True, "message": "Configuration saved. Restart telesaved.service to activate Telegram sync."})
+        SETUP_SAVED = True
+        return web.json_response({"ok": True, "restart_required": True, "existing_accounts": accounts_kept, "message": "Configuration saved. Restart telesaved.service to activate Telegram sync."})
     except Exception as e:
         logger.exception("First-run setup save failed")
         return web.json_response({"ok": False, "error": str(e)}, status=500)
@@ -6799,7 +6836,8 @@ async def api_health(request):
     return web.json_response({
         "ok": True,
         "version": APP_VERSION,
-        "setup_required": _setup_required,
+        "setup_required": _setup_required and not SETUP_SAVED,
+        "restart_required": SETUP_SAVED,
         "connectivity_status": _connectivity_status,
     })
 @routes.get("/api/tags")

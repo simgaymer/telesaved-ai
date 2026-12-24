@@ -1050,16 +1050,13 @@
     const [form, setForm] = useState({ api_id: "", api_hash: "", phone: "", base_path: "/opt/telesaved/media", admin_user: "", admin_pass: "" });
     const [err, setErr] = useState("");
     const [loading, setLoading] = useState(false);
-    const [diskInfo, setDiskInfo] = useState(null);
+    const [hasAccount, setHasAccount] = useState(false); // left by an earlier, unfinished attempt
     const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
-    async function checkDisk(path) {
-      // /api/setup/disk-space is not yet exposed; silently skip if absent
-      try {
-        const r = await api(`/api/setup/disk-space?path=${encodeURIComponent(path)}`);
-        if (r && r.free_human) setDiskInfo(r);
-      } catch (e) { setDiskInfo(null); }
-    }
+    useEffect(() => {
+      api("/api/setup/status").then(s => s.base_path && set("base_path", s.base_path)).catch(() => {});
+      api("/api/auth/status").then(a => setHasAccount(!a.bootstrap_required)).catch(() => {});
+    }, []);
 
     async function validateTelegram() {
       setErr(""); setLoading(true);
@@ -1068,7 +1065,7 @@
           method: "POST",
           body: JSON.stringify({ api_id: parseInt(form.api_id), api_hash: form.api_hash, phone: form.phone }),
         });
-        if (r && r.ok) { setStep(3); checkDisk(form.base_path); }
+        if (r && r.ok) setStep(3);
         else setErr(r?.error || "Validation failed");
       } catch (e) { setErr(e.message); }
       setLoading(false);
@@ -1077,22 +1074,23 @@
     async function finish() {
       setErr(""); setLoading(true);
       try {
-        // Step 1: write config.json via /api/setup/save
-        const r = await api("/api/setup/save", {
+        // Only an admin may save the settings, so the account comes first. If an earlier attempt
+        // already created it, sign in with it instead.
+        const auth = await api("/api/auth/status");
+        await api(auth.bootstrap_required ? "/api/auth/bootstrap" : "/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ username: form.admin_user, password: form.admin_pass }),
+        });
+        setHasAccount(true);
+        const saved = await api("/api/setup/save", {
           method: "POST",
           body: JSON.stringify({
             api_id: parseInt(form.api_id), api_hash: form.api_hash,
             base_path: form.base_path,
           }),
         });
-        if (!r || !r.ok) { setErr(r?.error || "Setup failed"); setLoading(false); return; }
-        // Step 2: create the first Admin account via /api/auth/bootstrap
-        const b = await api("/api/auth/bootstrap", {
-          method: "POST",
-          body: JSON.stringify({ username: form.admin_user, password: form.admin_pass }),
-        });
-        if (!b || !b.ok) { setErr(b?.error || "Admin account creation failed"); setLoading(false); return; }
-        onComplete();
+        onComplete(saved);
+        return;
       } catch (e) { setErr(e.message); }
       setLoading(false);
     }
@@ -1141,7 +1139,7 @@
                   className="btn btn-secondary btn-sm"
                   style={{fontSize:11,opacity:0.65,padding:"3px 10px"}}
                   disabled={loading || !form.api_id || !form.api_hash}
-                  onClick={() => { setErr(""); setStep(3); checkDisk(form.base_path); }}
+                  onClick={() => { setErr(""); setStep(3); }}
                   title="Use this only on air-gapped or offline systems. Telegram sync will be unavailable until credentials are validated."
                 >
                   Skip validation (offline / air-gapped) →
@@ -1154,12 +1152,7 @@
             <div>
               <div style={{fontWeight:700,marginBottom:16}}>Vault Path</div>
               <label className="field-label">Media Storage Path</label>
-              <input className="field" type="text" value={form.base_path} onChange={e => { set("base_path", e.target.value); checkDisk(e.target.value); }} />
-              {diskInfo && (
-                <div style={{fontSize:12,color:"var(--muted)",marginTop:6}}>
-                  💾 {diskInfo.free_human} free of {diskInfo.total_human} ({diskInfo.percent_used}% used)
-                </div>
-              )}
+              <input className="field" type="text" value={form.base_path} onChange={e => set("base_path", e.target.value)} />
               {err && <div className="form-error">{err}</div>}
               <div style={{display:"flex",gap:8,marginTop:16}}>
                 <button className="btn btn-secondary" onClick={() => setStep(2)}>← Back</button>
@@ -1170,7 +1163,8 @@
 
           {step === 4 && (
             <div>
-              <div style={{fontWeight:700,marginBottom:16}}>Create Admin Account</div>
+              <div style={{fontWeight:700,marginBottom:16}}>{hasAccount ? "Sign In as Admin" : "Create Admin Account"}</div>
+              {hasAccount && <div style={{fontSize:12,color:"var(--muted)",marginBottom:12}}>This server already has an admin account. Sign in with it to save your settings.</div>}
               <label className="field-label">Username</label>
               <input className="field" type="text" value={form.admin_user} onChange={e => set("admin_user", e.target.value)} placeholder="admin" autoComplete="username" />
               <label className="field-label">Password</label>
@@ -1184,6 +1178,33 @@
               </div>
             </div>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ─────────── SetupRestart ─────────── */
+  // Shown once the wizard has saved: the settings take effect when the service restarts.
+  function SetupRestart({ accountsKept, onReady }) {
+    useInterval(async () => {
+      try {
+        const h = await api("/api/health");
+        if (!h.restart_required) onReady();
+      } catch {} // the server is restarting
+    }, 3000);
+    const cmd = {display:"block",background:"var(--bg)",padding:"8px 10px",borderRadius:6,margin:"6px 0 14px",userSelect:"all"};
+    return (
+      <div className="wizard-overlay">
+        <div className="wizard-card">
+          <div style={{fontSize:22,fontWeight:800,marginBottom:12}}>Settings saved</div>
+          <div style={{fontSize:13,lineHeight:1.6}}>
+            <div>To finish, connect your Telegram account. Run this on the server; it also restarts TeleSaved:</div>
+            <code style={cmd}>sudo telesaved-telegram-login</code>
+            <div>To connect Telegram later, or if you didn't install the Debian package, restart TeleSaved instead:</div>
+            <code style={cmd}>sudo systemctl restart telesaved</code>
+            {accountsKept && <div style={{color:"var(--warning)",marginBottom:14}}>The folder you chose already has TeleSaved accounts. After the restart, sign in with one of those.</div>}
+            <div style={{color:"var(--muted)"}}>This page continues by itself after the restart.</div>
+          </div>
         </div>
       </div>
     );
@@ -1226,7 +1247,7 @@
       e.preventDefault();
       setErr(""); setLoading(true);
       try {
-        const r = await api("/api/auth/login", {
+        const r = await api(bootstrapRequired ? "/api/auth/bootstrap" : "/api/auth/login", {
           method: "POST",
           body: JSON.stringify({ username: user, password: pass }),
         });
@@ -1248,7 +1269,7 @@
             <label className="field-label">Username</label>
             <input className="field" type="text" value={user} onChange={e => setUser(e.target.value)} autoComplete="username" autoFocus />
             <label className="field-label">Password</label>
-            <input className="field" type="password" value={pass} onChange={e => setPass(e.target.value)} autoComplete="current-password" />
+            <input className="field" type="password" value={pass} onChange={e => setPass(e.target.value)} autoComplete={bootstrapRequired ? "new-password" : "current-password"} />
             {err && <div className="form-error" style={{marginTop:8}}>{err}</div>}
             <button className="btn btn-primary" style={{width:"100%",marginTop:16}} type="submit" disabled={loading || !user || !pass}>
               {loading ? "Signing in…" : bootstrapRequired ? "Create Account & Sign In" : "Sign In"}
@@ -4727,7 +4748,8 @@
 
   function App() {
     const initial = parseHash();
-    const [appState, setAppState] = useState("loading"); // loading | setup | login | ready | error
+    const [appState, setAppState] = useState("loading"); // loading | setup | restart | login | ready | error
+    const [accountsKept, setAccountsKept] = useState(false);
     const [authError, setAuthError] = useState("");
     const [bootstrapRequired, setBootstrapRequired] = useState(false);
     const [oidcLogin, setOidcLogin] = useState(null);
@@ -4770,6 +4792,7 @@
     async function checkAuth(retries = 2) {
       try {
         const health = await api("/api/health");
+        if (health && health.restart_required) { setAppState("restart"); return; }
         if (health && health.setup_required) { setAppState("setup"); return; }
         setConnectivityStatus(health?.connectivity_status || null);
         const auth = await api("/api/auth/status");
@@ -4861,7 +4884,10 @@
 
     // Setup wizard
     if (appState === "setup") {
-      return <SetupWizard onComplete={() => checkAuth()} />;
+      return <SetupWizard onComplete={saved => { setAccountsKept(!!saved.existing_accounts); setAppState("restart"); }} />;
+    }
+    if (appState === "restart") {
+      return <SetupRestart accountsKept={accountsKept} onReady={() => checkAuth()} />;
     }
 
     // Login

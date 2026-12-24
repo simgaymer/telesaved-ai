@@ -26,7 +26,10 @@ The web interface listens on all interfaces at TCP port
 open
 .BI http:// server :8080/
 in a browser. On first start, a setup page asks for the Telegram API id and
-hash, the data folder and an administrator account.
+hash, the data folder and an administrator account. The settings take effect
+after a restart, which
+.BR telesaved\-telegram\-login (8)
+also does.
 .PP
 The application takes no command\-line options. It is configured through
 .IR config.json ,
@@ -56,6 +59,9 @@ doesn't set
 .BR base_path .
 Default:
 .IR /mnt/rda1/.vault/telesaved .
+If neither is set and the service can't write there, it uses
+.I /opt/telesaved/media
+until setup is complete.
 .TP
 .B TELESAVED_DOWNLOAD_CONCURRENCY
 How many Telegram files download at the same time, from 1 to 10, used until
