@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.2.2 — Setup works on a new server
 
 - **Fixed: the setup wizard can now be completed on a new server.** Servers that are already set up aren't affected.
   - It saved the settings before creating the admin account, but only an admin may save them, so the last step always failed. It now creates the account first. If saving then fails, for example because of the folder, you can correct it and try again, even after reloading the page.

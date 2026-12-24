@@ -40,6 +40,7 @@ Completed bundle roadmap:
 | 5.1.0 | Review Studio names the codec when a browser can't show a video's picture; browser playback copies (H.264, GPU or CPU encoded) for HEVC and other hard-to-play videos |
 | 5.2.0 | Concurrent downloads (default 3, 1–10 in System settings): startup sync and backfills download side by side; a FloodWait during a download stops further downloads |
 | 5.2.1 | Security fix: media routes serve only library videos and the files made from them, never TeleSaved's own files |
+| 5.2.2 | The setup wizard can be completed on a new server; thumbnails show for names with `#`, `?` or `%`; browser tests for every page |
 
 Recommended next priorities:
 
