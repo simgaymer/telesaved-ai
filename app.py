@@ -6923,7 +6923,7 @@ async def api_tags_suggestions_list(request):
     suggestions = _state.list_suggestions(status_filter)
     for row in suggestions:
         video = row.get("video_path") or ""
-        row["thumb_url"] = f"/thumbs/{thumb_rel_path_for_file(video)}" if video else ""
+        row["thumb_url"] = f"/thumbs/{quote(thumb_rel_path_for_file(video))}" if video else ""
         row["video_exists"] = video in tags
     return web.json_response({
         "ok": True,
@@ -7085,7 +7085,7 @@ async def api_tag_studio_tag_videos(request):
     )
     for item in result["items"]:
         item["filename"] = short_name(item["path"])
-        item["thumb_url"] = f"/thumbs/{thumb_rel_path_for_file(item['path'])}"
+        item["thumb_url"] = f"/thumbs/{quote(thumb_rel_path_for_file(item['path']))}"
     result["ok"] = True
     return web.json_response(result)
 @routes.get("/api/admin/tag-studio/migration")
@@ -7122,7 +7122,7 @@ def _studio_number(data, key, low, high):
         raise ValueError(f"{key} must be between {low} and {high}")
     return round(value, 4)
 def _studio_video_refs(paths, tag, limit=12):
-    return [{"path": p, "filename": short_name(p), "thumb_url": f"/thumbs/{thumb_rel_path_for_file(p)}",
+    return [{"path": p, "filename": short_name(p), "thumb_url": f"/thumbs/{quote(thumb_rel_path_for_file(p))}",
              "score": (scores_store.get(p) or {}).get(tag)} for p in paths[:limit]]
 def _studio_threshold_plan(tag, threshold):
     return _tag_studio.threshold_changes(tag, threshold, list(tags.keys()), ai_tags=tags,
@@ -7189,7 +7189,7 @@ def _studio_weight_plan(tag, weight):
                                       overrides=feedback_data.get("manual_overrides", {}),
                                       raw_entries=raw_scores_store)
 def _studio_weight_refs(plan, key, limit=12):
-    return [{"path": p, "filename": short_name(p), "thumb_url": f"/thumbs/{thumb_rel_path_for_file(p)}",
+    return [{"path": p, "filename": short_name(p), "thumb_url": f"/thumbs/{quote(thumb_rel_path_for_file(p))}",
              "score": plan["scores"].get(p)} for p in plan[key][:limit]]
 @routes.post("/api/admin/tag-studio/tags/{tag}/weight/preview")
 async def api_tag_studio_weight_preview(request):
@@ -7445,7 +7445,7 @@ def build_tag_proposals(user):
             "threshold": TAG_THRESHOLDS.get(p["tag"]), "items": []})
         group["items"].append({
             "id": p["id"], "path": p["path"], "filename": short_name(p["path"]),
-            "thumb_url": f"/thumbs/{thumb_rel_path_for_file(p['path'])}",
+            "thumb_url": f"/thumbs/{quote(thumb_rel_path_for_file(p['path']))}",
             "score": p["score"], "prompt_score": p["prompt_score"], "learned_score": p["learned_score"],
             "model_version": p["model_version"]})
     out = []

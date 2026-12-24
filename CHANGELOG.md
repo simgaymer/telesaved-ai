@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: videos with `#`, `?` or `%` in their name now show their thumbnail and preview.** Their image addresses weren't escaped, so the browser cut them off at that character. Renaming a video in TeleSaved could put `#` or `%` in its name.
+- **Tests:** a browser test now opens every page of the interface and fails on console errors, exceptions and failed requests. A sidebar page it doesn't know about fails it too.
+
 ## 5.2.1 — Security fix: only library media is served
 
 **Upgrade if anyone besides you has an account on your server.**

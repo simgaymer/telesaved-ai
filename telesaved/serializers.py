@@ -135,8 +135,8 @@ def serialize_item(item: dict) -> dict:
         "source_ref": file_meta["source_ref"],
         **_deps["watch_state_for_path"](rel_path),
         **_deps["personal_state_for_path"](rel_path),
-        "thumb_url": f"/thumbs/{_deps['thumb_rel_path_for_file'](rel_path)}",
-        "preview_url": f"/previews/{_deps['preview_rel_path_for_file'](rel_path)}",
+        "thumb_url": f"/thumbs/{quote(_deps['thumb_rel_path_for_file'](rel_path))}",
+        "preview_url": f"/previews/{quote(_deps['preview_rel_path_for_file'](rel_path))}",
         # quote(): a raw "#" or "?" in a filename would otherwise truncate the URL (<video src>, ▶ links).
         "file_url": f"/files/{quote(rel_path)}",
         # A browser-playable H.264 copy when the original's codec needs one, else "" (play file_url).
