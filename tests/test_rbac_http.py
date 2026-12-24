@@ -196,6 +196,7 @@ async def test_bootstrap_validation_error(client):
 
 @pytest.mark.parametrize("path", [
     "/api/library", "/api/admin/stats", "/files/x", "/thumbs/x.jpg", "/previews/x.gif", "/scenes/x.jpg",
+    "/frame-preview/x.mp4/frame_001.jpg", "/playback/x",
 ])
 async def test_unauthenticated_requires_login(client, make_user, path):
     make_user("Admin")

@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.2.1 — Security fix: only library media is served
+
+**Upgrade if anyone besides you has an account on your server.**
+
+- **Fixed: signed-in users could download TeleSaved's own files.** `/files/` served anything in the storage folder, and a path that isn't a video was treated as Saved Messages. So a user with access to Saved Messages or to all sources could download `auth.json` (accounts, password hashes, and the LDAP bind password if one is set), `telesaved.db`, `settings.json` and the logs. That includes the Manager group, which has all sources by default. Members of the Users group could do it only if they had been granted one of those. Nobody could do it without signing in.
+  - **What to do:** upgrade. If someone you don't fully trust had such access, also have everyone with a local password change it, and change the LDAP bind password if you use LDAP. Treat every earlier release as affected.
+  - `/files/`, `/playback/`, `/thumbs/`, `/previews/`, `/scenes/` and `/frame-preview/` now serve only videos in the library and the files made from them. That applies to administrators too.
+- **Fixed: thumbnails, previews, scene images and frame strips could be checked against the wrong source.** TeleSaved guessed the video from the image's name, which fails for titles containing `__` and for every frame strip, and then fell back to Saved Messages. It now looks the owner up in the library. If two videos would share an image name, a user needs access to both. Users who couldn't see the frame strip of a video they have access to now can.
+- Media routes answer `404 Not found` for a video the user has no access to, the same as for one that doesn't exist. Before, it was a 403. `/frame-preview/` answers 401 without a session, like the other media routes.
+
 ## 5.2.0 — Download several Telegram files at once
 
 - **Concurrent downloads.** TeleSaved now downloads several Telegram files at once, **3 by default**. Before, the startup sync and Sources-page backfills waited for each file to finish before starting the next, so they downloaded one file at a time even with many sources. Only new messages arriving live could overlap, and those were capped at 2, a limit fixed in the code.

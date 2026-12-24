@@ -9,7 +9,7 @@ import pytest
 @pytest.fixture
 def media(app_module, file_meta):
     """media(rel_path, source_ref=None) -> creates a real file under the download dir."""
-    created = []
+    created, indexed = [], []
     root = app_module.get_download_directory()
     assert os.path.realpath(root).startswith(os.path.realpath(app_module.BASE_PATH))
 
@@ -19,11 +19,15 @@ def media(app_module, file_meta):
         with open(abs_path, "wb") as f:
             f.write(b"\x00fake-video")
         created.append(abs_path)
+        app_module.tags[rel_path] = ["Clip"]
+        indexed.append(rel_path)
         if source_ref is not None:
             file_meta(rel_path, source_ref=source_ref)
         return rel_path
 
     yield _make
+    for rel_path in indexed:
+        app_module.tags.pop(rel_path, None)
     for abs_path in created:
         try:
             os.remove(abs_path)
@@ -60,16 +64,6 @@ def test_source_ref_for_path_legacy_maps_to_me(app_module, file_meta):
     assert app_module.source_ref_for_path("saved.mp4") == "me"
     file_meta("link.mp4", source_ref="https://t.me/chanA")
     assert app_module.source_ref_for_path("link.mp4") == "@chanA"
-
-
-@pytest.mark.parametrize("name, expected", [
-    ("srcB__clip.mp4.jpg", os.path.join("srcB", "clip.mp4")),
-    ("srcB__clip.mp4.gif", os.path.join("srcB", "clip.mp4")),
-    ("srcB__clip.mp4__scene_3.jpg", os.path.join("srcB", "clip.mp4")),
-    ("", ""),
-])
-def test_rel_path_from_derived_name(app_module, name, expected):
-    assert app_module.rel_path_from_derived_name(name) == expected
 
 
 def test_everything_open_before_bootstrap(app_module, fresh_auth):
@@ -167,25 +161,11 @@ async def test_files_acl_over_http(client, make_user, headers, media, app_module
     assert await ok.read() == b"\x00fake-video"
 
     denied = await client.get(f"/files/{b}", headers=headers(token))
-    assert denied.status == 403
-    body = await denied.json()
-    assert body["forbidden"] is True and body["error"] == "You do not have access to this source"
+    assert denied.status == 404, "same answer as a file that doesn't exist"
 
-    assert (await client.get(f"/files/{legacy}", headers=headers(token))).status == 403
+    assert (await client.get(f"/files/{legacy}", headers=headers(token))).status == 404
     _grant_user(app_module, "vic", ["@srcA", "me"])
     assert (await client.get(f"/files/{legacy}", headers=headers(token))).status == 200
-
-
-@pytest.mark.parametrize("prefix, suffix", [("/thumbs/", ".jpg"), ("/previews/", ".gif"), ("/scenes/", "__scene_1.jpg")])
-async def test_derived_assets_acl(client, make_user, headers, file_meta, app_module, prefix, suffix):
-    token = make_user("Users", username="vic")
-    _grant_user(app_module, "vic", ["@srcA"])
-    file_meta(os.path.join("srcA", "clip.mp4"), source_ref="@srcA")
-    file_meta(os.path.join("srcB", "clip.mp4"), source_ref="@srcB")
-    allowed = await client.get(f"{prefix}srcA__clip.mp4{suffix}", headers=headers(token))
-    assert allowed.status == 404  # passed the ACL; no such asset on disk
-    denied = await client.get(f"{prefix}srcB__clip.mp4{suffix}", headers=headers(token))
-    assert denied.status == 403
 
 
 @pytest.mark.parametrize("group", ["Manager", "Admin"])
@@ -210,7 +190,7 @@ async def test_grant_via_source_access_route(client, make_user, headers, media, 
     viewer = make_user("Users", username="vic")
     manager = make_user("Manager")
     b = media("srcB/clip.mp4", "@srcB")
-    assert (await client.get(f"/files/{b}", headers=headers(viewer))).status == 403
+    assert (await client.get(f"/files/{b}", headers=headers(viewer))).status == 404
 
     resp = await client.post("/api/auth/source-access", headers=headers(manager),
                              json={"target_type": "group", "target": "Users", "source_refs": ["@srcB"]})

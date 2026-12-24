@@ -107,7 +107,7 @@ TELEGRAM_METADATA_PATH = os.path.join(BASE_PATH, "telegram_metadata")
 FAISS_INDEX_FILE = os.path.join(BASE_PATH, "faiss_index.bin")
 FAISS_KEYS_FILE = os.path.join(BASE_PATH, "faiss_keys.json")
 PER_PAGE = 24
-APP_VERSION = "5.2.0"
+APP_VERSION = "5.2.1"
 os.makedirs(BASE_PATH, exist_ok=True)
 os.makedirs(FRAME_PATH, exist_ok=True)
 os.makedirs(PREVIEW_PATH, exist_ok=True)
@@ -1557,14 +1557,31 @@ def user_can_access_source(user, source_ref):
     return ref in grants
 def user_can_access_path(user, rel_path):
     return user_can_access_source(user, source_ref_for_path(rel_path))
-def rel_path_from_derived_name(name):
-    base = os.path.basename(unquote(str(name or "")))
-    base = re.sub(r"__scene_\d+\.jpg$", "", base)
-    if base.endswith(".gif") or base.endswith(".jpg"):
-        base = base.rsplit(".", 1)[0]
-    if not base:
-        return ""
-    return base.replace("__", os.sep)
+_media_owner_index = {"paths": None, "images": {}, "frames": {}}
+def media_owner_index():
+    """Library videos by the names of their derived files.
+    Names are worked out from the library, never turned back into a path: "a__b.mp4" can be
+    a/b.mp4 or a video really called a__b.mp4. Rebuilt whenever the set of library paths changes.
+    """
+    global _media_owner_index
+    index = _media_owner_index
+    paths = list(tags)
+    if index["paths"] != paths:
+        images, frames = {}, {}
+        for path in paths:
+            images.setdefault(preview_key(path), []).append(path)
+            frames.setdefault(os.path.basename(path), []).append(path)
+        index = _media_owner_index = {"paths": paths, "images": images, "frames": frames}
+    return index
+def media_not_found():
+    # One answer for "no such file", "not in the library" and "not yours", so none can be told apart.
+    return web.Response(status=404, text="Not found")
+def can_serve_media_of(request, owners):
+    """True if every video these bytes could belong to is in the library and open to this user."""
+    if not owners:
+        return False
+    user = auth_current_user(request)
+    return all(path in tags and user_can_access_path(user, path) for path in owners)
 def source_options_payload():
     refs = {"me"}
     try:
@@ -1664,7 +1681,7 @@ async def auth_middleware(request, handler):
         return await handler(request)
     user = auth_current_user(request)
     if not user:
-        if path.startswith("/api/") or path.startswith("/files/") or path.startswith("/playback/") or path.startswith("/thumbs/") or path.startswith("/previews/") or path.startswith("/scenes/"):
+        if path.startswith("/api/") or path.startswith("/files/") or path.startswith("/playback/") or path.startswith("/thumbs/") or path.startswith("/previews/") or path.startswith("/scenes/") or path.startswith("/frame-preview/"):
             return web.json_response({"ok": False, "auth_required": True, "error": "Login required"},
             status=401)
         return await handler(request)
@@ -9484,97 +9501,57 @@ async def api_item_detail(request):
         logger.exception("Item detail failed for %s", rel_path)
         return web.json_response({"ok": False, "error": str(e)}, status=500)
 # ================= STATIC FILES =================
+# These routes serve library videos and the files made from them, and nothing else. The storage folder
+# also holds TeleSaved's own files (accounts, database, settings, logs), so a path that isn't in the
+# library is refused before the disk is touched, for administrators too.
 @routes.get("/frame-preview/{video_key}/{frame_name}")
 async def serve_frame_preview(request):
-    try:
-        video_key = os.path.basename(unquote(request.match_info["video_key"]))
-        rel_guess = video_key.replace("__", os.sep)
-        if rel_guess:
-            denied = require_source_access_response(request, rel_guess)
-            if denied:
-                return denied
-        frame_name = os.path.basename(unquote(request.match_info["frame_name"]))
-        if not frame_name.lower().endswith(".jpg"):
-            return web.Response(status=403, text="Forbidden")
-        frame_abs = safe_join(FRAME_PATH, video_key, frame_name)
-    except Exception:
-        return web.Response(status=403, text="Forbidden")
-    if not os.path.exists(frame_abs):
-        return web.Response(status=404, text="Frame not found")
-    return web.FileResponse(frame_abs)
+    video_key = request.match_info["video_key"]
+    frame_name = request.match_info["frame_name"]
+    # Frame folders are named by file name alone, so videos sharing one share the folder.
+    if not can_serve_media_of(request, media_owner_index()["frames"].get(video_key)):
+        return media_not_found()
+    if not re.fullmatch(r"[\w-]+\.jpg", frame_name, flags=re.IGNORECASE):
+        return media_not_found()
+    return serve_media_file(os.path.join(video_key, frame_name), FRAME_PATH)
+def serve_media_file(rel_path, *roots):
+    for root in roots:
+        try:
+            abs_path = safe_abs_path(rel_path, root)
+        except ValueError:
+            continue
+        if os.path.isfile(abs_path):
+            return web.FileResponse(abs_path)
+    return media_not_found()
+def serve_derived_image(request, folder, pattern):
+    """Serve a derived image if its name is exactly what a library video the user can open would have."""
+    name = request.match_info["name"]
+    match = re.fullmatch(pattern, name, flags=re.DOTALL)
+    if not match or not can_serve_media_of(request, media_owner_index()["images"].get(match.group(1))):
+        return media_not_found()
+    return serve_media_file(name, folder)
 @routes.get("/files/{path:.*}")
 async def serve_file(request):
     rel_path = request.match_info["path"]
-    denied = require_source_access_response(request, rel_path)
-    if denied:
-        return denied
-    try:
-        abs_path = safe_abs_path(rel_path, get_download_directory())
-    except ValueError:
-        return web.Response(status=403, text="Forbidden")
-    if not os.path.exists(abs_path):
-        try:
-            abs_path = safe_abs_path(rel_path, BASE_PATH)
-        except ValueError:
-            return web.Response(status=403, text="Forbidden")
-    if not os.path.exists(abs_path):
-        return web.Response(status=404, text="File not found")
-    return web.FileResponse(abs_path)
+    if not can_serve_media_of(request, [rel_path]):
+        return media_not_found()
+    return serve_media_file(rel_path, get_download_directory(), BASE_PATH)
 @routes.get("/playback/{path:.*}")
 async def serve_playback_copy(request):
     """The browser-playable copy of a video, by the video's library path (like /files/)."""
     rel_path = request.match_info["path"]
-    denied = require_source_access_response(request, rel_path)
-    if denied:
-        return denied
-    if rel_path not in tags or not playback_copy_ready(rel_path):
-        return web.Response(status=404, text="No playback copy")
+    if not can_serve_media_of(request, [rel_path]) or not playback_copy_ready(rel_path):
+        return media_not_found()
     return web.FileResponse(playback_copy_abs(rel_path), headers={"Content-Type": "video/mp4"})
 @routes.get("/previews/{name:.*}")
 async def serve_preview(request):
-    name = request.match_info["name"]
-    rel_guess = rel_path_from_derived_name(name)
-    if rel_guess:
-        denied = require_source_access_response(request, rel_guess)
-        if denied:
-            return denied
-    try:
-        preview_abs = safe_abs_path(name, PREVIEW_PATH)
-    except ValueError:
-        return web.Response(status=403, text="Forbidden")
-    if not os.path.exists(preview_abs):
-        return web.Response(status=404, text="Preview not found")
-    return web.FileResponse(preview_abs)
+    return serve_derived_image(request, PREVIEW_PATH, r"(.+)\.gif")
 @routes.get("/thumbs/{name:.*}")
 async def serve_thumb(request):
-    name = request.match_info["name"]
-    rel_guess = rel_path_from_derived_name(name)
-    if rel_guess:
-        denied = require_source_access_response(request, rel_guess)
-        if denied:
-            return denied
-    try:
-        thumb_abs = safe_abs_path(name, THUMB_PATH)
-    except ValueError:
-        return web.Response(status=403, text="Forbidden")
-    if not os.path.exists(thumb_abs):
-        return web.Response(status=404, text="Thumbnail not found")
-    return web.FileResponse(thumb_abs)
+    return serve_derived_image(request, THUMB_PATH, r"(.+)\.jpg")
 @routes.get("/scenes/{name:.*}")
 async def serve_scene_thumb(request):
-    name = request.match_info["name"]
-    rel_guess = rel_path_from_derived_name(name)
-    if rel_guess:
-        denied = require_source_access_response(request, rel_guess)
-        if denied:
-            return denied
-    try:
-        scene_abs = safe_abs_path(name, SCENE_PATH)
-    except ValueError:
-        return web.Response(status=403, text="Forbidden")
-    if not os.path.exists(scene_abs):
-        return web.Response(status=404, text="Scene thumbnail not found")
-    return web.FileResponse(scene_abs)
+    return serve_derived_image(request, SCENE_PATH, r"(.+)__scene_\d+\.jpg")
 # ================= FRONTEND =================
 @routes.get("/")
 async def serve_spa_root(request):
