@@ -3789,8 +3789,39 @@ import { createRoot } from "react-dom/client";
           </div>
         </div>
         <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>Save Settings</button>
+        {settings.listening && <NetworkAddresses listening={settings.listening} />}
         <PlaybackCopiesSettings onToast={onToast} />
         <PrivacySettings onToast={onToast} onChange={onPrivacyChange} />
+      </div>
+    );
+  }
+
+  function NetworkAddresses({ listening }) {
+    const names = { "0.0.0.0": "All IPv4 addresses of this server", "::": "All IPv6 addresses of this server" };
+    const local = a => a === "::1" || a.startsWith("127.");
+    const here = listening.this_address && !local(listening.this_address) ? listening.this_address : "";
+    const example = JSON.stringify([here || "192.168.1.10", "127.0.0.1"]).replace(",", ", ");
+    const note = {fontSize:12,color:"var(--muted)",marginTop:8};
+    return (
+      <div style={{marginTop:24}}>
+        <div style={{fontWeight:700,fontSize:16,marginBottom:8}}>🌐 Network addresses</div>
+        <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:16,marginBottom:16}}>
+          <div style={{fontSize:13}}>
+            TeleSaved answers on port {listening.port} of: <strong>{listening.active.map(a => names[a] || a).join(", ") || "—"}</strong>
+          </div>
+          {listening.waiting.length > 0 && <div style={{fontSize:13,color:"var(--danger)",marginTop:8}}>
+            Not available, still trying: {listening.waiting.join(", ")}. The server may not have this address, or another program uses the port. The log says which.
+          </div>}
+          {listening.invalid.length > 0 && <div style={{fontSize:13,color:"var(--danger)",marginTop:8}}>
+            Not an IP address: {listening.invalid.join(", ")}. Correct {listening.setting}.
+          </div>}
+          {listening.all && <div style={note}>
+            Before you invite friends, limit this to the addresses you need. Set <code>bind_host</code> in <code>config.json</code> on
+            the server, then restart TeleSaved. For example: <code>"bind_host": {example}</code>.
+            {here && <> You are using {here} now, so keep it in the list.</>}
+          </div>}
+          {!listening.all && <div style={note}>Set by {listening.setting}. A change needs a restart.</div>}
+        </div>
       </div>
     );
   }

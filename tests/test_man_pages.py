@@ -174,7 +174,7 @@ def test_service_page_documents_every_environment_variable_and_default():
 
 
 def test_service_page_port_matches_the_app():
-    port = re.search(r'web\.TCPSite\(runner,\s*"[^"]+",\s*(\d+)\)', _read(os.path.join(REPO, "app.py"))).group(1)
+    port = re.search(r"^WEB_PORT = (\d+)$", _read(os.path.join(REPO, "app.py")), re.M).group(1)
     assert re.search(rf"^\.BR? {port}\b", _read(os.path.join(MAN_DIR, "telesaved.8")), re.M)
 
 

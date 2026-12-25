@@ -36,6 +36,8 @@ sudo systemctl status telesaved --no-pager
 
 Open `http://SERVER_IP:8080/` — the setup wizard will guide you through Telegram credential configuration and admin account creation.
 
+By default TeleSaved answers on every address of the server. To limit that, set [`bind_host`](CONFIGURATION.md#bind_host).
+
 ## Debian package build
 
 ```bash

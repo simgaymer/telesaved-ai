@@ -146,6 +146,22 @@ If no password works:
 
 Use a local emergency Admin account. If LDAP is misconfigured, local login remains available unless explicitly disabled. The setup wizard created the initial Admin account; use those credentials.
 
+## Web page doesn't open after changing bind_host
+
+[`bind_host`](CONFIGURATION.md#bind_host) limits the addresses TeleSaved answers on. See what it says on the server:
+
+```bash
+sudo journalctl -u telesaved.service -n 50 | grep -E "listening on|Check|can't start"
+ip -brief address
+```
+
+- `listening on 127.0.0.1`: only the server itself can open it. Add the server's network address.
+- `this server doesn't have the address …`: correct the address. It may have changed if the server gets it from the router; reserve it there.
+- `can't use port 8080`: another program, or a second copy of TeleSaved, is using the port.
+- `config.json sets bind_host but can't be read`: the file has a typing mistake, often a missing or extra comma.
+
+Correct `/opt/telesaved/config.json`, or remove `bind_host` to use all addresses again. Then run `sudo systemctl restart telesaved`.
+
 ## Forgotten privacy PIN
 
 If someone is still unlocked as an administrator, set a new PIN under **Administration → System → Privacy PIN**. Otherwise turn the lock off on the server:

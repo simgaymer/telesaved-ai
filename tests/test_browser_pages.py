@@ -361,6 +361,25 @@ async def test_privacy_pin(tab, site, library, make_user, app_module, monkeypatc
     report(tab)
 
 
+async def test_network_addresses(tab, site, make_user, app_module, monkeypatch):
+    listener = app_module._listen.Listener("", "TELESAVED_BIND_HOST", 8080)
+    listener.active = ["0.0.0.0"]
+    monkeypatch.setattr(app_module, "LISTENER", listener)
+    await sign_in(tab, site, make_user)
+    await tab.goto(site + "/#/admin/system")
+    await show(tab, "all addresses", "All IPv4 addresses of this server")
+    await tab.get_by_text("Before you invite friends, limit this").wait_for()
+
+    listener = app_module._listen.Listener(["127.0.0.1", "192.0.2.10", "oops"], "bind_host in config.json", 8080)
+    listener.active = ["127.0.0.1"]
+    monkeypatch.setattr(app_module, "LISTENER", listener)
+    await tab.reload()
+    await show(tab, "chosen addresses", "Not available, still trying: 192.0.2.10")
+    await tab.get_by_text("Not an IP address: oops").wait_for()
+    assert await tab.get_by_text("Before you invite friends").count() == 0
+    report(tab)
+
+
 async def test_first_run_creates_the_admin_account(tab, site):
     tab.watcher.where = "first run"
     await tab.goto(site + "/")

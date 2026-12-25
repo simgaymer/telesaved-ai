@@ -46,6 +46,8 @@ The package:
 
 After installation, open `http://SERVER_IP:8080/` and complete the setup wizard.
 
+By default TeleSaved answers on every address of the server. To limit that, set [`bind_host`](CONFIGURATION.md#bind_host).
+
 ## Install from source
 
 ### Required system packages
@@ -81,6 +83,8 @@ sudo systemctl status telesaved --no-pager
 ```
 
 Open `http://SERVER_IP:8080/` and complete the 4-step setup wizard to configure Telegram credentials, vault path, and the initial Admin account.
+
+By default TeleSaved answers on every address of the server. To limit that, set [`bind_host`](CONFIGURATION.md#bind_host).
 
 ## First run
 

@@ -692,6 +692,7 @@ POSTINST_BODY
     echo "printf '\\nTeleSaved AI ${PACKAGE_VERSION} installed.\\n'" >> "$package_root/DEBIAN/postinst"
     cat >> "$package_root/DEBIAN/postinst" <<'POSTINST_TAIL'
 printf 'Web interface: http://SERVER-IP:8080\n'
+printf 'It answers on all addresses unless bind_host in /opt/telesaved/config.json limits them: man telesaved\n'
 printf 'Telegram login: sudo telesaved-telegram-login\n'
 printf 'Dependency repair: sudo telesaved-repair-dependencies\n'
 printf 'Move to a new server: sudo telesaved-migrate check\n'

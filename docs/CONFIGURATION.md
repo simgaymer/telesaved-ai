@@ -7,9 +7,27 @@ TeleSaved reads `/opt/telesaved/config.json` by default. On first launch, the br
   "api_id": 123456,
   "api_hash": "replace_with_your_telegram_api_hash",
   "base_path": "/mnt/rda1/.vault/telesaved",
+  "bind_host": [],
   "trusted_proxies": []
 }
 ```
+
+## bind_host
+
+The addresses of this server on which the web interface answers, always on port 8080. The default is empty: all IPv4 addresses. Limit it before you let anyone else onto a network that reaches the server:
+
+```json
+"bind_host": ["192.168.1.10", "127.0.0.1"]
+```
+
+- `ip -brief address` lists the server's addresses. Include the one you use yourself, or you can't open TeleSaved any more. **Administration → System → Network addresses** shows it.
+- Use `127.0.0.1` for a reverse proxy or tunnel on the same machine that connects to `http://127.0.0.1:8080`. A tunnel that gives people a route to the server's network address needs that address in the list.
+- One address can also be written as text: `"bind_host": "192.168.1.10"`. Host names don't work. `0.0.0.0` means all IPv4 addresses and `::` all IPv6 addresses.
+- Without `bind_host` in `config.json`, the environment variable `TELESAVED_BIND_HOST` is used, with commas between addresses.
+
+Restart the service after a change. This setting chooses the server's own addresses, not who may connect: everyone who can reach a listed address gets the sign-in page. Use a firewall to limit it to certain devices.
+
+If the server doesn't have one of the addresses, for example because a tunnel isn't up yet, TeleSaved opens the others and tries again every 30 seconds. If it can't open any, it doesn't start, and the log says why. It never falls back to all addresses. See [Troubleshooting](TROUBLESHOOTING.md#web-page-doesnt-open-after-changing-bind_host).
 
 ## trusted_proxies
 
