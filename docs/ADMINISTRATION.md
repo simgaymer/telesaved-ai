@@ -119,6 +119,15 @@ Create local users and groups, assign permissions, grant source access, configur
 
 Runtime settings editor. Displays and edits all configurable values without editing `config.json` directly.
 
+### Privacy PIN
+
+Locks TeleSaved on a shared device until someone enters the PIN. There is one PIN for all users, and each still signs in with their own account first.
+
+- **Turn it on:** tick **Lock TeleSaved with a PIN**, enter a PIN of at least 4 characters twice, and save. Everyone else has to enter it from then on, also after you change it.
+- **When it locks:** after the set number of minutes without activity (15 by default), at sign-out, or with **Lock** in the sidebar. A playing video counts as activity.
+- **Wrong PINs:** see [SECURITY.md](../SECURITY.md#privacy-pin) for the limits.
+- **Forgotten PIN:** see [Troubleshooting](TROUBLESHOOTING.md#forgotten-privacy-pin).
+
 ## Logs
 
 System log viewer (live tail) and feedback viewer. Logs are also available at `{base_path}/telesaved.log`.

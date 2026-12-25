@@ -27,7 +27,7 @@ import re
 import secrets
 import time
 
-from telesaved.signin_limits import SignInLimiter
+from telesaved.signin_limits import PinLimiter, SignInLimiter
 
 logger = logging.getLogger("telesaved")
 
@@ -83,6 +83,7 @@ DEFAULT_GROUPS = {
 auth_data:       dict = {}
 AUTH_SESSIONS:   dict = {}
 SIGNIN_LIMITER = SignInLimiter()
+PIN_LIMITER = PinLimiter()
 
 
 # ── _bind ─────────────────────────────────────────────────────────────────────
@@ -103,9 +104,10 @@ def _bind(cfg: dict):
     loaded = _load_auth_data()
     auth_data.clear()
     auth_data.update(loaded)
-    # AUTH_SESSIONS and SIGNIN_LIMITER are runtime-only; clear on rebind.
+    # AUTH_SESSIONS and the limiters are runtime-only; clear on rebind.
     AUTH_SESSIONS.clear()
     SIGNIN_LIMITER.clear()
+    PIN_LIMITER.clear()
 
 
 # ── Auth data load / save ─────────────────────────────────────────────────────

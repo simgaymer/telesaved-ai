@@ -33,6 +33,17 @@ There is no limit per username alone, because anyone could use it to lock a user
 
 Behind a reverse proxy or tunnel, set `trusted_proxies` (see `docs/CONFIGURATION.md`), or all visitors count as one address.
 
+### Privacy PIN
+
+The PIN (**Administration → System → Privacy PIN**, off by default) hides the library on a shared device. It comes on top of signing in and doesn't replace it.
+
+- After 5 wrong PINs, that user is locked out for 1 minute. Each further wrong PIN doubles the wait, up to 1 hour, and the right PIN is refused during it. Wrong PINs are forgotten after a day without one. The settings check counts towards the same limit.
+- An administrator with a local password can end their own wait with it. Wrong passwords there count as failed sign-ins.
+- Lockouts, ended lockouts and changed PIN settings are written to the audit log.
+- The unlock cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS. The unlock is valid only for the user who entered the PIN.
+
+The PIN doesn't encrypt anything: whoever can read the server's files can read the library. `settings.json` holds a hash of the PIN, and a short PIN can be worked out from it, so don't reuse one from elsewhere and keep backups private.
+
 ## Network exposure
 
 TeleSaved is intended for trusted self-hosted environments. Place it behind a reverse proxy, VPN, or access-controlled network boundary before exposing it beyond a LAN.

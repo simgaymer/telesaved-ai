@@ -186,11 +186,12 @@ EXPECTED = {
     # personal
     ('GET', '/api/personal/library'): 'admin.view',
     # privacy
-    ('POST', '/api/privacy/lock'): 'system.admin',
+    ('POST', '/api/privacy/clear-lockout'): None,
+    ('POST', '/api/privacy/lock'): None,
     ('GET', '/api/privacy/settings'): 'system.admin',
     ('POST', '/api/privacy/settings'): 'system.admin',
-    ('GET', '/api/privacy/status'): 'library.view',
-    ('POST', '/api/privacy/unlock'): 'system.admin',
+    ('GET', '/api/privacy/status'): None,
+    ('POST', '/api/privacy/unlock'): None,
     # review
     ('GET', '/api/review'): 'admin.view',
     ('POST', '/api/review/{path:.*}/accept'): 'tags.manage',

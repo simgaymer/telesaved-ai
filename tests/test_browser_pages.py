@@ -276,6 +276,63 @@ async def test_sign_in_and_out(tab, site, library, make_user):
     report(tab)
 
 
+async def test_privacy_pin(tab, site, library, make_user, app_module, monkeypatch):
+    """Set a PIN, lock, get locked out, end the wait with the password, and unlock."""
+    monkeypatch.setitem(app_module.settings_data, "privacy", {})
+    await sign_in(tab, site, make_user)
+    tab.watcher.where = "PIN settings"
+    await tab.goto(site + "/#/admin/system")
+    await tab.get_by_label("Lock TeleSaved with a PIN").check()
+    await tab.get_by_label("PIN (at least 4 characters)").fill("2580")
+    await tab.get_by_label("Repeat the PIN").fill("2581")
+    await tab.get_by_role("button", name="Save PIN settings").click()
+    await show(tab, "PIN settings", "The two PINs don't match")
+    await tab.get_by_label("Repeat the PIN").fill("2580")
+    await tab.get_by_role("button", name="Save PIN settings").click()
+    await show(tab, "PIN settings", "PIN lock is on")
+    report(tab)
+
+    tab.watcher.where = "lock screen"
+    await tab.locator(".sidebar button.nav-item").filter(has_text="Lock").click()
+    pin, card = tab.get_by_label("PIN", exact=True), tab.locator(".login-card")
+    await pin.wait_for()
+    assert await tab.locator(".sidebar").count() == 0
+    for n in range(5):
+        await pin.fill("0000")
+        await tab.get_by_role("button", name="Unlock").click()
+        await card.get_by_text("Incorrect PIN" if n < 4 else "Too many wrong PINs. Try again in").wait_for()
+        await tab.wait_for_load_state("networkidle")
+    assert await pin.is_disabled()
+    await tab.reload()  # the wait is the server's, so a reload doesn't end it
+    await card.get_by_text("Too many wrong PINs. Try again in").wait_for()
+    await tab.get_by_label("Your TeleSaved password").fill(PASSWORD)
+    await tab.get_by_role("button", name="End the wait").click()
+    await card.get_by_text("You can try the PIN again.").wait_for()
+    await pin.fill("2580")
+    await tab.get_by_role("button", name="Unlock").click()
+    await show(tab, "unlocked", "Privacy PIN")
+    assert "telesaved_privacy_token" not in await tab.evaluate("document.cookie")
+    refused = [p for p in tab.watcher.problems if "403" in p]
+    assert len(refused) == len(tab.watcher.problems) == 10, tab.watcher.problems  # response + console, 5 wrong PINs
+    tab.watcher.problems.clear()
+
+    # A refused request brings the lock screen back, and no activity does too.
+    app_module.PRIVACY_SESSION_TOKENS.clear()
+    await tab.goto(site + "/#/library")
+    await pin.wait_for()
+    tab.watcher.problems.clear()
+    await tab.clock.install()
+    await pin.fill("2580")
+    await tab.get_by_role("button", name="Unlock").click()
+    await tab.locator(".sidebar").wait_for()
+    await tab.clock.fast_forward(14 * 60000)
+    assert await tab.locator(".sidebar").count() == 1
+    await tab.clock.fast_forward(2 * 60000)
+    await pin.wait_for()
+    assert not app_module.PRIVACY_SESSION_TOKENS
+    report(tab)
+
+
 async def test_first_run_creates_the_admin_account(tab, site):
     tab.watcher.where = "first run"
     await tab.goto(site + "/")

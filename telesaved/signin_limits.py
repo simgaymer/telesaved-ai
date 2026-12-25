@@ -1,4 +1,4 @@
-# telesaved/signin_limits.py — Slows down password guessing
+# telesaved/signin_limits.py — Slows down password and PIN guessing
 #
 # Architectural decisions honoured:
 #   AD-6: No import of app.py. This module has no configuration of its own.
@@ -97,6 +97,43 @@ class SignInLimiter:
     def clear(self):
         self.by_user.entries.clear()
         self.by_address.entries.clear()
+
+
+class PinLimiter:
+    """Limits guesses at the privacy PIN, per signed-in user.
+
+    A PIN is short, so the wait doubles with each wrong one instead of starting over. Counting
+    per user can't lock a stranger out, because only a signed-in user can try the PIN.
+    """
+    FREE_ATTEMPTS = 5
+    FIRST_WAIT = 60
+    LONGEST_WAIT = 3600
+    FORGET_AFTER = 24 * 3600  # so that a few typos spread over months don't add up
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.entries = {}  # user -> (wrong PINs, time of the last one, locked until)
+
+    def retry_after(self, user):
+        """Seconds until this user may try the PIN again; 0 means now."""
+        entry = self.entries.get(user)
+        return max(0, math.ceil(entry[2] - self.clock())) if entry else 0
+
+    def record_failure(self, user):
+        """Count a wrong PIN. Returns the seconds this user is now locked out for, or 0."""
+        now = self.clock()
+        count, last, _ = self.entries.get(user, (0, now, 0))
+        count = 1 if now - last >= self.FORGET_AFTER else count + 1
+        extra = count - self.FREE_ATTEMPTS
+        wait = 0 if extra < 0 else min(self.FIRST_WAIT * 2 ** min(extra, 16), self.LONGEST_WAIT)
+        self.entries[user] = (count, now, now + wait)
+        return wait
+
+    def reset(self, user):
+        self.entries.pop(user, None)
+
+    def clear(self):
+        self.entries.clear()
 
 
 # ── Client address ────────────────────────────────────────────────────────────

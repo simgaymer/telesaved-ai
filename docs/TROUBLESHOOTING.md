@@ -146,6 +146,14 @@ If no password works:
 
 Use a local emergency Admin account. If LDAP is misconfigured, local login remains available unless explicitly disabled. The setup wizard created the initial Admin account; use those credentials.
 
+## Forgotten privacy PIN
+
+If someone is still unlocked as an administrator, set a new PIN under **Administration → System → Privacy PIN**. Otherwise turn the lock off on the server:
+
+1. Stop TeleSaved: `sudo systemctl stop telesaved`
+2. In `{base_path}/settings.json`, under `"privacy"`, change `"enabled": true` to `"enabled": false`.
+3. Start it again: `sudo systemctl start telesaved`, then set a new PIN.
+
 ## Corrupted SQLite database
 
 If the service fails to start and logs show `database disk image is malformed` or `SQLite error`:

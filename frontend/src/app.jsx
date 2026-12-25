@@ -17,6 +17,7 @@ import { createRoot } from "react-dom/client";
     const ct = res.headers.get("content-type") || "";
     const body = ct.includes("application/json") ? await res.json() : await res.text();
     if (res.status === 401) throw new AuthError(body?.error || "Session expired");
+    if (res.status === 423) window.dispatchEvent(new Event("telesaved-locked"));
     if (!res.ok) throw new Error(body?.error || body || "Request failed");
     return body;
   }
@@ -43,7 +44,7 @@ import { createRoot } from "react-dom/client";
   const LEGAL = "TeleSaved AI is a personal media archiving tool. Compliance with all applicable laws governing the downloading, possession, and use of content — including copyright, obscenity, and any other relevant statutes in your jurisdiction — is solely the responsibility of the user.";
 
   /* ─────────── Sidebar ─────────── */
-  function Sidebar({ view, setView, adminTab, setAdminTab, currentUser, onLogout, permissions }) {
+  function Sidebar({ view, setView, adminTab, setAdminTab, currentUser, onLogout, onLock, permissions }) {
     const canManageSecurity = (permissions || []).some(p => p === "*" || p === "security.manage");
     const nav = (v, icon, label) => (
       <button className={`nav-item ${view === v ? "active" : ""}`} onClick={() => setView(v)}>
@@ -98,6 +99,11 @@ import { createRoot } from "react-dom/client";
           <a className="nav-item" href="https://github.com/simgaymer/telesaved-ai/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer" style={{fontSize:12,color:"var(--muted)"}}>
             <span className="ni">📋</span>What's new in v5.2.2
           </a>
+          {onLock && (
+            <button className="nav-item" onClick={onLock}>
+              <span className="ni">🔒</span>Lock
+            </button>
+          )}
           <button className="nav-item" style={{color:"var(--danger)"}} onClick={onLogout}>
             <span className="ni">🚪</span>Sign Out
           </button>
@@ -370,6 +376,108 @@ import { createRoot } from "react-dom/client";
         </div>
       </div>
     );
+  }
+
+  /* ─────────── LockScreen (privacy PIN) ─────────── */
+  function LockScreen({ onUnlocked, onLogout }) {
+    const [pin, setPin] = useState("");
+    const [password, setPassword] = useState("");
+    const [err, setErr] = useState("");
+    const [passwordErr, setPasswordErr] = useState("");
+    const [note, setNote] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [canClear, setCanClear] = useState(false);
+    const [until, setUntil] = useState(0);
+    const [now, setNow] = useState(Date.now());
+    const wait = Math.max(0, Math.ceil((until - now) / 1000));
+
+    async function refresh() {
+      try {
+        const { privacy } = await api("/api/privacy/status");
+        if (privacy.unlocked) { onUnlocked(); return; }
+        setCanClear(privacy.can_clear_lockout);
+        setNow(Date.now());
+        setUntil(Date.now() + privacy.retry_after * 1000);
+      } catch (e) {
+        if (e instanceof AuthError) onUnlocked();  // signed out meanwhile: shows the sign-in page
+        else setErr(e.message);
+      }
+    }
+    useEffect(() => { refresh(); }, []);
+    useInterval(() => setNow(Date.now()), wait > 0 ? 500 : null);
+
+    async function send(e, url, body, showError, success) {
+      e.preventDefault();
+      setErr(""); setPasswordErr(""); setNote(""); setBusy(true);
+      try { await api(url, { method: "POST", body: JSON.stringify(body) }); setNote(success); }
+      catch (e2) { showError(e2.message); }
+      setPin(""); setPassword("");
+      await refresh();
+      setBusy(false);
+    }
+
+    return (
+      <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:"var(--bg)"}}>
+        <div className="login-card">
+          <div style={{textAlign:"center",marginBottom:24}}>
+            <div style={{fontSize:36,marginBottom:8}}>🔒</div>
+            <div style={{fontWeight:800,fontSize:20}}>TeleSaved is locked</div>
+          </div>
+          <form onSubmit={e => send(e, "/api/privacy/unlock", { pin }, setErr, "")}>
+            <label className="field-label" htmlFor="privacy-pin">PIN</label>
+            <input id="privacy-pin" className="field" type="password" inputMode="numeric" autoComplete="off" autoFocus
+              value={pin} onChange={e => setPin(e.target.value)} disabled={wait > 0} />
+            {wait > 0
+              ? <div className="form-error" style={{marginTop:8}} role="status">Too many wrong PINs. Try again in {fmt(wait)}.</div>
+              : err && <div className="form-error" style={{marginTop:8}}>{err}</div>}
+            {note && <div style={{marginTop:8,fontSize:13}}>{note}</div>}
+            <button className="btn btn-primary" style={{width:"100%",marginTop:16}} type="submit" disabled={busy || !pin || wait > 0}>Unlock</button>
+          </form>
+          {wait > 0 && canClear && (
+            <form style={{marginTop:20}} onSubmit={e => send(e, "/api/privacy/clear-lockout", { password },
+              setPasswordErr, "You can try the PIN again.")}>
+              <label className="field-label" htmlFor="privacy-password">Your TeleSaved password, to try the PIN again now</label>
+              <input id="privacy-password" className="field" type="password" autoComplete="current-password"
+                value={password} onChange={e => setPassword(e.target.value)} />
+              {passwordErr && <div className="form-error" style={{marginTop:8}}>{passwordErr}</div>}
+              <button className="btn btn-secondary" style={{width:"100%",marginTop:8}} type="submit" disabled={busy || !password}>End the wait</button>
+            </form>
+          )}
+          <button className="btn btn-secondary btn-sm" style={{width:"100%",marginTop:20}} onClick={onLogout}>Sign Out</button>
+        </div>
+      </div>
+    );
+  }
+
+  // Locks after `minutes` without activity in any tab. A playing video counts as activity.
+  // The server can't tell by itself: an open page keeps sending requests.
+  function useIdleLock(minutes, onIdle) {
+    const idle = useRef(onIdle);
+    useEffect(() => { idle.current = onIdle; });
+    useEffect(() => {
+      if (!minutes) return;
+      const KEY = "telesaved_last_active";
+      let last = 0;
+      const active = () => {
+        if (Date.now() - last < 1000) return;
+        last = Date.now();
+        try { localStorage.setItem(KEY, String(last)); } catch {}
+      };
+      const check = () => {
+        if ([...document.querySelectorAll("video")].some(v => !v.paused && !v.ended)) active();
+        let shared = 0;
+        try { shared = Number(localStorage.getItem(KEY)) || 0; } catch {}
+        if (Date.now() - Math.max(last, shared) >= minutes * 60000) idle.current();
+      };
+      const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"];
+      active();
+      events.forEach(name => window.addEventListener(name, active, { passive: true }));
+      const timer = setInterval(check, 5000);
+      return () => {
+        clearInterval(timer);
+        events.forEach(name => window.removeEventListener(name, active));
+      };
+    }, [minutes]);
   }
 
   /* ─────────── LoginPage ─────────── */
@@ -3624,7 +3732,7 @@ import { createRoot } from "react-dom/client";
   }
 
   /* ─────────── AdminSystem ─────────── */
-  function AdminSystem({ onToast }) {
+  function AdminSystem({ onToast, onPrivacyChange }) {
     const [settings, setSettings] = useState(null);
     const [saving, setSaving] = useState(false);
     async function load() {
@@ -3682,6 +3790,62 @@ import { createRoot } from "react-dom/client";
         </div>
         <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>Save Settings</button>
         <PlaybackCopiesSettings onToast={onToast} />
+        <PrivacySettings onToast={onToast} onChange={onPrivacyChange} />
+      </div>
+    );
+  }
+
+  function PrivacySettings({ onToast, onChange }) {
+    const [saved, setSaved] = useState(null);
+    const [enabled, setEnabled] = useState(false);
+    const [minutes, setMinutes] = useState(15);
+    const [pin, setPin] = useState("");
+    const [repeat, setRepeat] = useState("");
+    const [saving, setSaving] = useState(false);
+    function show(privacy) {
+      setSaved(privacy); setEnabled(privacy.enabled); setMinutes(privacy.session_timeout_minutes);
+      setPin(""); setRepeat("");
+    }
+    useEffect(() => { api("/api/privacy/settings").then(r => show(r.privacy)).catch(e => onToast(e.message, "error")); }, []);
+    async function save() {
+      if (pin !== repeat) { onToast("The two PINs don't match", "error"); return; }
+      setSaving(true);
+      try {
+        const r = await api("/api/privacy/settings", { method: "POST",
+          body: JSON.stringify({ enabled, session_timeout_minutes: Number(minutes), ...(pin ? { new_pin: pin } : {}) }) });
+        show(r.privacy);
+        onChange(r.privacy);
+        onToast(r.privacy.enabled ? "PIN lock is on" : "PIN lock is off");
+      } catch (e) { onToast(e.message, "error"); }
+      setSaving(false);
+    }
+    if (!saved) return null;
+    return (
+      <div style={{marginTop:24}}>
+        <div style={{fontWeight:700,fontSize:16,marginBottom:8}}>🔒 Privacy PIN</div>
+        <div style={{background:"var(--panel-2)",borderRadius:"var(--radius)",padding:16,marginBottom:16}}>
+          <div style={{fontSize:13,color:"var(--muted)",marginBottom:12}}>
+            Hides the library on a shared device until someone enters the PIN. It applies to everyone, after they
+            sign in, and there is one PIN for all users.
+          </div>
+          <label style={{fontSize:13,display:"block",marginBottom:12}}>
+            <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} /> Lock TeleSaved with a PIN
+          </label>
+          <div style={{display:"flex",gap:12,flexWrap:"wrap",marginBottom:12}}>
+            <div>
+              <label className="field-label" htmlFor="privacy-new-pin">{saved.configured ? "New PIN (empty keeps the current one)" : "PIN (at least 4 characters)"}</label>
+              <input id="privacy-new-pin" className="field" type="password" autoComplete="off" value={pin} onChange={e => setPin(e.target.value)} />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="privacy-repeat-pin">Repeat the PIN</label>
+              <input id="privacy-repeat-pin" className="field" type="password" autoComplete="off" value={repeat} onChange={e => setRepeat(e.target.value)} />
+            </div>
+          </div>
+          <label className="field-label" htmlFor="privacy-minutes">Lock after this many minutes without activity</label>
+          <input id="privacy-minutes" className="field" type="number" min="1" max="1440" style={{maxWidth:120}}
+            value={minutes} onChange={e => setMinutes(e.target.value)} />
+        </div>
+        <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>Save PIN settings</button>
       </div>
     );
   }
@@ -3858,7 +4022,7 @@ import { createRoot } from "react-dom/client";
   }
 
   /* ─────────── AdminPage router ─────────── */
-  function AdminPage({ adminTab, setAdminTab, onToast, permissions }) {
+  function AdminPage({ adminTab, setAdminTab, onToast, permissions, onPrivacyChange }) {
     switch (adminTab) {
       case "dashboard":  return <AdminDashboard onToast={onToast} />;
       case "sources":    return <AdminSources onToast={onToast} permissions={permissions} />;
@@ -3868,7 +4032,7 @@ import { createRoot } from "react-dom/client";
       case "scoring":    return <AdminTagManagement key="scoring" onToast={onToast} initialTab="scoring" />;
       case "users":      return <AdminUsers onToast={onToast} />;
       case "identity":   return <AdminIdentity onToast={onToast} />;
-      case "system":     return <AdminSystem onToast={onToast} />;
+      case "system":     return <AdminSystem onToast={onToast} onPrivacyChange={onPrivacyChange} />;
       case "logs":       return <AdminLogs onToast={onToast} />;
       default:           return <AdminDashboard onToast={onToast} />;
     }
@@ -3910,13 +4074,14 @@ import { createRoot } from "react-dom/client";
 
   function App() {
     const initial = parseHash();
-    const [appState, setAppState] = useState("loading"); // loading | setup | restart | login | ready | error
+    const [appState, setAppState] = useState("loading"); // loading | setup | restart | login | locked | ready | error
     const [accountsKept, setAccountsKept] = useState(false);
     const [authError, setAuthError] = useState("");
     const [bootstrapRequired, setBootstrapRequired] = useState(false);
     const [oidcLogin, setOidcLogin] = useState(null);
     const [currentUser, setCurrentUser] = useState(null);
     const [permissions, setPermissions] = useState([]);
+    const [privacy, setPrivacy] = useState(null);
     const [connectivityStatus, setConnectivityStatus] = useState(null);
     const [view, setViewState] = useState(initial.view);
     const [adminTab, setAdminTabState] = useState(initial.adminTab);
@@ -3963,8 +4128,10 @@ import { createRoot } from "react-dom/client";
         if (!auth.authenticated) { setBootstrapRequired(false); setAppState("login"); return; }
         setCurrentUser((auth.user && (auth.user.display_name || auth.user.username || auth.user.id)) || auth.username || "user");
         setPermissions(auth.permissions || []);
+        const { privacy: lock } = await api("/api/privacy/status");
+        setPrivacy(lock);
         setAuthError("");
-        setAppState("ready");
+        setAppState(lock.unlocked ? "ready" : "locked");
       } catch (e) {
         if (e instanceof AuthError) { setAppState("login"); return; }
         // Retry once on transient network errors (e.g. backend still starting)
@@ -3978,6 +4145,19 @@ import { createRoot } from "react-dom/client";
     }
 
     useEffect(() => { checkAuth(); }, []);
+
+    // Any request refused with 423 means the PIN is needed again.
+    useEffect(() => {
+      const onLocked = () => setAppState(s => (s === "ready" ? "locked" : s));
+      window.addEventListener("telesaved-locked", onLocked);
+      return () => window.removeEventListener("telesaved-locked", onLocked);
+    }, []);
+    async function lock() {
+      // The server first: the lock screen asks it whether TeleSaved is locked.
+      try { await api("/api/privacy/lock", { method: "POST" }); } catch {}
+      setAppState("locked");
+    }
+    useIdleLock(appState === "ready" && privacy?.enabled ? privacy.session_timeout_minutes : 0, lock);
 
     // Poll connectivity with exponential backoff — catch AuthError to redirect
     const _pollBackoff = useRef(30000);
@@ -4057,12 +4237,16 @@ import { createRoot } from "react-dom/client";
       return <LoginPage bootstrapRequired={bootstrapRequired} onLogin={handleLogin} oidc={oidcLogin} />;
     }
 
+    if (appState === "locked") {
+      return <LockScreen onUnlocked={() => checkAuth()} onLogout={handleLogout} />;
+    }
+
     // Main app shell
     return (
       <div className="app">
         <Sidebar view={view} setView={v => setView(v)}
           adminTab={adminTab} setAdminTab={setAdminTab}
-          currentUser={currentUser} onLogout={handleLogout} permissions={permissions} />
+          currentUser={currentUser} onLogout={handleLogout} onLock={privacy?.enabled ? lock : null} permissions={permissions} />
         <div className="main">
           <ConnectivityBanner status={connectivityStatus} />
           <Toast message={toast.message} type={toast.type} onDismiss={() => setToast({ message: "", type: "success" })} />
@@ -4079,7 +4263,7 @@ import { createRoot } from "react-dom/client";
           {view === "trash"       && <TrashPage onToast={showToast} />}
           {view === "downloads"   && <DownloadsPage onToast={showToast} />}
           {view === "jobs"        && <JobsPage onToast={showToast} />}
-          {view === "admin"       && <AdminPage adminTab={adminTab} setAdminTab={setAdminTab} onToast={showToast} permissions={permissions} />}
+          {view === "admin"       && <AdminPage adminTab={adminTab} setAdminTab={setAdminTab} onToast={showToast} permissions={permissions} onPrivacyChange={setPrivacy} />}
         </div>
       </div>
     );
