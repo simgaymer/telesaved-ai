@@ -109,7 +109,7 @@ async def test_overview_endpoint(client, make_user, headers, indexed, app_module
     assert resp.status == 200, await resp.text()
     body = await resp.json()
     row = next(r for r in body["tags"] if r["tag"] == tag)
-    # Every key AdminTagManagement reads (frontend/index.html).
+    # Every key AdminTagManagement reads (frontend/src/app.jsx).
     for key in ("tag", "label", "group", "color", "hidden", "locked", "custom", "ai_scored", "videos",
                 "scores", "labels", "weight", "threshold", "feedback_bias", "unlabeled"):
         assert key in row, key

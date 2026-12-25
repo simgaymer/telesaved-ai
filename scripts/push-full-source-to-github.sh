@@ -20,14 +20,11 @@ git checkout "${BRANCH}"
 
 log "Copying live TeleSaved source"
 cp "${APP_DIR}/app.py" ./app.py
-mkdir -p frontend
-if [ -f "${APP_DIR}/frontend/index.html" ]; then
-  cp "${APP_DIR}/frontend/index.html" ./frontend/index.html
-elif [ -f "${APP_DIR}/index.html" ]; then
-  cp "${APP_DIR}/index.html" ./frontend/index.html
-else
-  fail "Could not find frontend index.html under ${APP_DIR}"
-fi
+for f in frontend/index.html frontend/src/app.jsx frontend/static/app.js; do
+  [ -f "${APP_DIR}/${f}" ] || fail "${APP_DIR}/${f} not found"
+  mkdir -p "$(dirname "${f}")"
+  cp "${APP_DIR}/${f}" "./${f}"
+done
 
 # Copy safe supporting files if present.
 for f in build-telesaved-deb.sh requirements.txt config.example.json install-ldap-deps.sh LICENSE NOTICE SECURITY.md CHANGELOG.md README.md; do

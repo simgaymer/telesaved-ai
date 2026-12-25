@@ -35,6 +35,7 @@ backups/
 telegram_metadata/
 
 # Build outputs
+node_modules/
 dist/
 *.deb
 *.zip

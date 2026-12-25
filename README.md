@@ -33,7 +33,10 @@ Current source version: **5.2.2 — Setup works on a new server**.
 
 ```text
 app.py                            aiohttp backend and application logic
-frontend/index.html               React single-page application
+frontend/index.html               web page and styles
+frontend/src/app.jsx              React interface source
+frontend/static/app.js            the same, compiled: what browsers load
+package.json                      interface build tools (not needed on the server)
 build-telesaved-deb.sh             Debian package builder
 config.example.json                safe example configuration without credentials
 requirements.txt                   Python dependency list
@@ -102,6 +105,17 @@ sudo apt install ./dist/telesaved-ai_5.2.2_all.deb
 ```
 
 The package creates a dedicated non-root `telesaved` system user, installs the Python venv on first install, and registers a systemd service.
+
+## Change the interface
+
+Edit `frontend/src/app.jsx`, then compile it with Node.js 20 or newer:
+
+```bash
+npm ci --ignore-scripts
+npm run build
+```
+
+Commit `frontend/static/app.js` with your change. Servers and package builds use that file as it is, so they need no Node.js. CI fails if it doesn't match the source.
 
 ## System requirements
 

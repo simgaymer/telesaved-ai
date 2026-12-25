@@ -1,4 +1,4 @@
-"""Video info page tabs (ItemDetailPage in frontend/index.html): the payload shapes each tab reads.
+"""Video info page tabs (ItemDetailPage in frontend/src/app.jsx): the payload shapes each tab reads.
 
 Regression: the Scenes tab read `scene_timeline` as an array and `frame_urls` as strings, so every
 thumbnail was `src="[object Object]"`; the Audio tab checked statuses the backend never sends

@@ -153,7 +153,7 @@ async def test_original_served_as_seekable_video(client, make_user, headers, syn
 
 
 def test_review_studio_uses_codec_aware_player():
-    with open(os.path.join(REPO_ROOT, "frontend", "index.html"), encoding="utf-8") as f:
+    with open(os.path.join(REPO_ROOT, "frontend", "src", "app.jsx"), encoding="utf-8") as f:
         html = f.read()
     studio = html[html.index("function AdminReviewStudio("):]
     studio = studio[:studio.index("\n  function ", 10)]
@@ -173,7 +173,7 @@ def test_review_studio_uses_codec_aware_player():
 
 
 def test_library_players_prefer_the_playback_copy():
-    with open(os.path.join(REPO_ROOT, "frontend", "index.html"), encoding="utf-8") as f:
+    with open(os.path.join(REPO_ROOT, "frontend", "src", "app.jsx"), encoding="utf-8") as f:
         html = f.read()
     plays = re.findall(r'href=\{`?\$?\{?item\.(?:playback_url \|\| item\.)?file_url', html)
     assert plays, "no ▶ links found"

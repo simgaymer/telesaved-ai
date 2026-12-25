@@ -57,7 +57,8 @@ PACKAGED_PATHS=(
     LICENSE
     NOTICE
 )
-REQUIRED_PATHS=(app.py telesaved/__init__.py frontend/index.html man/telesaved.8)
+# frontend/static/app.js is built by "npm run build" and committed, so packaging needs no Node.js.
+REQUIRED_PATHS=(app.py telesaved/__init__.py frontend/index.html frontend/static/app.js man/telesaved.8)
 # Every command installed in /usr/local/sbin, plus the service itself, ships a man page from man/.
 MAN_PAGES=(telesaved telesaved-telegram-login telesaved-repair-dependencies telesaved-migrate)
 
@@ -843,6 +844,12 @@ validate_package_tree() {
     bash -n "$package_root/usr/local/sbin/telesaved-migrate"
     python_syntax_check "$package_root/opt/telesaved/app.py"
 
+    # The interface is whole: the page and every file it loads.
+    local rel
+    for rel in "${REQUIRED_PATHS[@]}"; do
+        [[ -s "$package_root/opt/telesaved/$rel" ]] || die "The package is missing $rel."
+    done
+
     # Every installed command has a man page.
     local command_path
     for command_path in "$package_root"/usr/local/sbin/*; do
@@ -882,6 +889,7 @@ validate_built_package() {
 
     grep -q './opt/telesaved/app.py' "$contents_file" || die "Built package is missing app.py."
     grep -q './opt/telesaved/frontend/index.html' "$contents_file" || die "Built package is missing the frontend."
+    grep -q './opt/telesaved/frontend/static/app.js' "$contents_file" || die "Built package is missing the compiled interface."
     local module
     for module in "$SOURCE_DIR"/telesaved/*.py; do
         grep -qF "./opt/telesaved/telesaved/${module##*/}" "$contents_file" || \

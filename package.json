@@ -1,0 +1,13 @@
+{
+  "name": "telesaved-ai-interface",
+  "private": true,
+  "description": "Builds frontend/static/app.js. Only needed to change the interface, not to run or package TeleSaved.",
+  "scripts": {
+    "build": "esbuild frontend/src/app.jsx --bundle --minify --target=es2019 --charset=utf8 --legal-comments=eof --outfile=frontend/static/app.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  }
+}

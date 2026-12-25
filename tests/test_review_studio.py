@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 import pytest
 
-# Every key AdminReviewStudio reads from an item (frontend/index.html).
+# Every key AdminReviewStudio reads from an item (frontend/src/app.jsx).
 STUDIO_ITEM_KEYS = ["path", "filename", "tags", "score_map", "exists", "file_url", "thumb_url",
                     "display_tags", "size_human", "duration", "source", "review_reasons",
                     "review_category", "review_priority", "suggested_action"]

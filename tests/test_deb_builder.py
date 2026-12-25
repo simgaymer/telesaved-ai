@@ -106,11 +106,11 @@ def _app_version():
 def test_version_strings_match_app_version():
     version = _app_version()
     stale = []
-    with open(os.path.join(REPO, "frontend", "index.html"), encoding="utf-8") as f:
-        html = f.read()
-    shown = re.findall(r'brand-ver">v(\d+\.\d+\.\d+)', html) + re.findall(r"What's new in v(\d+\.\d+\.\d+)", html)
-    assert shown, "sidebar version badge not found in frontend/index.html"
-    stale += [f"frontend/index.html: v{v}" for v in shown if v != version]
+    for rel in ("frontend/src/app.jsx", "frontend/static/app.js"):
+        with open(os.path.join(REPO, rel), encoding="utf-8") as f:
+            shown = re.findall(r"""(?:brand-ver">|"|What's new in )v(\d+\.\d+\.\d+)""", f.read())
+        assert len(shown) == 2, f"expected the sidebar badge and What's new in {rel}, found {shown}"
+        stale += [f"{rel}: v{v} (run npm run build after changing app.jsx)" for v in shown if v != version]
     with open(os.path.join(REPO, "README.md"), encoding="utf-8") as f:
         readme = f.read()
     stale += [f"README.md: {v}" for v in re.findall(r"source version: \*\*(\d+\.\d+\.\d+)", readme) if v != version]
@@ -161,6 +161,15 @@ def test_packaged_paths_include_what_the_app_loads():
     needed = {n for n in _app_dir_files() if os.path.exists(os.path.join(REPO, n))} | local_packages
     missing = sorted(n for n in needed if n.split("/")[0] not in packaged)
     assert not missing, f"app code loads {missing} from the app directory but PACKAGED_PATHS doesn't ship it"
+
+
+def test_the_page_loads_only_packaged_files():
+    with open(os.path.join(REPO, "frontend", "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    loaded = re.findall(r'<(?:script|link|img)\b[^>]*?(?:src|href)="([^"]+)"', html)
+    assert "/static/app.js" in loaded
+    missing = sorted({f"frontend{url}" for url in loaded} - set(_bash_array(_builder(), "REQUIRED_PATHS")))
+    assert not missing, f"index.html loads {missing}: add them to REQUIRED_PATHS, or the .deb could ship without them"
 
 
 def test_packaged_paths_exclude_live_data():
