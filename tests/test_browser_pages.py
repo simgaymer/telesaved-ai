@@ -173,6 +173,11 @@ async def show(tab, name, text, area=".main"):
     await tab.wait_for_load_state("networkidle")
 
 
+def finished(tab, address):
+    """Wait for a request the block starts. "networkidle" can't: it happens once per document, not per #/page."""
+    return tab.expect_event("requestfinished", lambda r: address in r.url)
+
+
 def report(tab):
     assert not tab.watcher.problems, "\n" + "\n".join(tab.watcher.problems)
 
@@ -318,12 +323,15 @@ async def test_privacy_pin(tab, site, library, make_user, app_module, monkeypatc
 
     # A refused request brings the lock screen back, and no activity does too.
     app_module.PRIVACY_SESSION_TOKENS.clear()
-    await tab.goto(site + "/#/library")
+    async with finished(tab, "/api/library"), finished(tab, "/api/sources"):  # both are refused
+        await tab.goto(site + "/#/library")
     await pin.wait_for()
     tab.watcher.problems.clear()
     await tab.clock.install()
     await pin.fill("2580")
-    await tab.get_by_role("button", name="Unlock").click()
+    # Let the library finish loading: a request still running when the lock comes is rightly refused.
+    async with finished(tab, "/api/sources"), finished(tab, "/thumbs/"):
+        await tab.get_by_role("button", name="Unlock").click()
     await tab.locator(".sidebar").wait_for()
     await tab.clock.fast_forward(14 * 60000)
     assert await tab.locator(".sidebar").count() == 1
