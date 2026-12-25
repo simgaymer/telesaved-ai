@@ -119,6 +119,10 @@ Create local users and groups, assign permissions, grant source access, configur
 
 Runtime settings editor. Displays and edits all configurable values without editing `config.json` directly.
 
+### Network addresses
+
+Shows the server addresses on which TeleSaved answers. By default that is all of them. Limit them before you invite friends: set [`bind_host`](CONFIGURATION.md#bind_host) in `config.json` on the server and restart TeleSaved. The page also shows addresses that aren't available or aren't written correctly.
+
 ### Privacy PIN
 
 Locks TeleSaved on a shared device until someone enters the PIN. There is one PIN for all users, and each still signs in with their own account first.

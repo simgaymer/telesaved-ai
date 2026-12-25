@@ -16,6 +16,10 @@
   - After 5 wrong PINs, that user has to wait 1 minute. Each further wrong PIN doubles the wait, up to 1 hour. Administrators can end their own wait with their TeleSaved password, but still need the PIN.
   - Scripts on the page can't read the cookie that keeps TeleSaved unlocked, and the unlock belongs to the user who entered the PIN.
   - While locked, user and password management is closed too, and source names are hidden.
+- **New: choose which addresses TeleSaved answers on.** Set `bind_host` in `config.json`, or `TELESAVED_BIND_HOST`, to one or more of the server's addresses (see `docs/CONFIGURATION.md`). Do this before you let friends onto a network that reaches the server.
+  - If you don't set it, TeleSaved answers on all addresses as before.
+  - **Administration → System → Network addresses** shows the addresses in use.
+  - If the server doesn't have an address you set, the log says so, and TeleSaved keeps trying it. A mistake never opens more addresses than you named: without one usable address, TeleSaved doesn't start.
 - **Fixed: on a new server, resetting the scoring changed nothing until TeleSaved was restarted.** Tag weights and thresholds you had changed stayed as they were. The reset now restores the shipped values right away.
 - **Fixed: the time a failed sign-in took showed whether the username exists.** Unknown usernames were refused at once, and existing ones only after the password was checked.
 - **Fixed: saving the setup page removed other settings from `config.json`.** It now keeps settings it doesn't ask for.

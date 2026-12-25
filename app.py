@@ -41,6 +41,7 @@ import telesaved.learning as _learning
 import telesaved.migration as _migration
 import telesaved.sources as _sources
 import telesaved.signin_limits as _signin_limits
+import telesaved.listen as _listen
 import telesaved.playback as _playback
 # ================= CONFIG =================
 APP_DIR = os.path.dirname(__file__)
@@ -70,6 +71,19 @@ def first_run_base_path(default):
     except OSError:
         pass
     return os.path.join(APP_DIR, "media")
+def refuse_unreadable_bind_host(error):
+    """Stop if config.json limits the addresses but can't be read, for example after a typing mistake.
+
+    TeleSaved would otherwise open the first-run setup page on every address.
+    """
+    try:
+        with open(CONFIG_FILE, "r", errors="replace") as f:
+            limited = "bind_host" in f.read()
+    except OSError:
+        return
+    if limited:
+        raise SystemExit(f"TeleSaved can't start. {CONFIG_FILE} sets bind_host but can't be read: {error}. "
+                         "Correct the file.")
 def read_app_config():
     global CONFIG_MISSING, CONFIG_ERROR
     if os.path.exists(CONFIG_FILE):
@@ -79,6 +93,7 @@ def read_app_config():
             loaded.setdefault("base_path", DEFAULT_BASE_PATH)
             return loaded
         except Exception as e:
+            refuse_unreadable_bind_host(e)
             CONFIG_MISSING = True
             CONFIG_ERROR = str(e)
             return {"api_id": 0, "api_hash": "", "base_path": DEFAULT_BASE_PATH}
@@ -994,6 +1009,13 @@ TRUSTED_PROXIES, _invalid_proxies = _signin_limits.parse_trusted_proxies(cfg.get
 if _invalid_proxies:
     logger.warning("Ignoring invalid trusted_proxies in config.json (use addresses like 127.0.0.1 or 10.0.0.0/24): %s",
                    ", ".join(_invalid_proxies))
+WEB_PORT = 8080
+def web_listener():
+    """The listener for bind_host in config.json, else TELESAVED_BIND_HOST, else all addresses."""
+    if cfg.get("bind_host") not in (None, "", []):
+        return _listen.Listener(cfg["bind_host"], "bind_host in config.json", WEB_PORT)
+    return _listen.Listener(os.environ.get("TELESAVED_BIND_HOST", ""), "TELESAVED_BIND_HOST", WEB_PORT)
+LISTENER = web_listener()
 # Forwarding defs — all existing callsites in app.py resolve unchanged.
 def ldap_default_settings():                                    return _auth.ldap_default_settings()
 def identity_default_data():                                    return _auth.identity_default_data()
@@ -6762,7 +6784,7 @@ async def api_setup_save(request):
             return web.json_response({"ok": False, "error": f"Base path is not writable: {new_base_path}"},
             status=400)
         accounts_kept = carry_accounts_to(new_base_path)
-        # Keep settings this page doesn't ask for, such as trusted_proxies.
+        # Keep settings this page doesn't ask for, such as bind_host.
         existing = load_json(CONFIG_FILE, {})
         payload = {**(existing if isinstance(existing, dict) else {}),
                    "api_id": new_api_id, "api_hash": new_api_hash, "base_path": new_base_path}
@@ -8310,7 +8332,10 @@ async def api_privacy_settings_post(request):
     return resp
 @routes.get("/api/admin/system")
 async def api_admin_system_get(request):
+    # The server's own address this request came in on, to suggest one that keeps working.
+    here = (request.transport.get_extra_info("sockname") if request.transport else None) or ("",)
     return web.json_response({
+        "listening": {**LISTENER.status(), "this_address": here[0]},
         "auto_refresh": get_auto_refresh(),
         "download_directory": get_download_directory(),
         "video_sources": get_video_sources(),
@@ -9832,13 +9857,11 @@ async def main():
     ensure_directory(THUMB_PATH)
     runner = web.AppRunner(create_web_app())
     await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", 8080)
-    await site.start()
+    await LISTENER.start(runner)
     asyncio.create_task(periodic_missing_index_sweep())
     asyncio.create_task(job_worker_loop())
     asyncio.create_task(playback_copy_worker())
     asyncio.create_task(_connectivity_poller())
-    logger.info("SPA backend listening on port 8080")
     logger.info("Current download directory: %s", get_download_directory())
     logger.info("Current auto-refresh setting: %s", get_auto_refresh())
     logger.info("Current Telegram video sources: %s", get_video_sources())
@@ -9920,6 +9943,9 @@ if __name__ == "__main__":
             client.loop.run_until_complete(start_client())
         else:
             asyncio.run(start_client())
+    except _listen.ListenError as e:
+        logger.error("%s", e)
+        raise SystemExit(1)
     except Exception:
         logger.exception("Fatal application error")
         raise

@@ -21,7 +21,9 @@ systemd unit, as the unprivileged
 .B telesaved
 system user, from
 .IR /opt/telesaved .
-The web interface listens on all interfaces at TCP port
+The web interface listens on all IPv4 addresses, or only on those in
+.BR bind_host ,
+at TCP port
 .BR 8080 :
 open
 .BI http:// server :8080/
@@ -69,6 +71,13 @@ How many Telegram files download at the same time, from 1 to 10, used until
 is saved under Administration \(-> System. The saved setting takes precedence.
 Default:
 .BR 3 .
+.TP
+.B TELESAVED_BIND_HOST
+Addresses the web interface listens on, separated by commas, used when
+.I config.json
+doesn't set
+.BR bind_host .
+Default: all IPv4 addresses.
 .TP
 .BR TELESAVED_API_ID ", " TELESAVED_API_HASH
 Telegram API credentials, used only when
@@ -156,6 +165,15 @@ and
 and the data folder
 .BR base_path .
 Written by the setup page.
+.IP
+.BR bind_host ,
+an address of this server or a list of them, limits where the web interface
+listens, for example
+.BR "[\(dq192.168.1.10\(dq, \(dq127.0.0.1\(dq]" .
+Empty means all IPv4 addresses. An address the server doesn't have is named in
+the log and tried again every 30 seconds. Without one usable address the
+service doesn't start.
+Restart the service after changing it.
 .IP
 .BR trusted_proxies ,
 a list that is empty by default, names the reverse proxies (addresses or
