@@ -1,5 +1,6 @@
 import os
 import re
+import copy
 import json
 import shutil
 import sqlite3
@@ -828,7 +829,8 @@ DEFAULT_SETTINGS = {
         "require_unlock_for_delete": True,
     },
 }
-settings_data = load_json(SETTINGS_FILE, DEFAULT_SETTINGS)
+# A copy, because load_json returns the default itself and settings_data is changed in place.
+settings_data = load_json(SETTINGS_FILE, copy.deepcopy(DEFAULT_SETTINGS))
 settings_data.setdefault("tag_weights", {})
 settings_data.setdefault("tag_thresholds", {})
 settings_data.setdefault("tag_prompts", {})
