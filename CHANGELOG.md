@@ -11,6 +11,11 @@
   - 10 failures for one username from one address in 5 minutes block that username from that address only. 50 failures from one address block all password sign-ins from it. People already signed in aren't affected.
   - The sign-in page says how long to wait, and lockouts are written to the audit log.
   - If TeleSaved is behind a reverse proxy or tunnel, list it in the new `trusted_proxies` setting in `config.json` (see `docs/CONFIGURATION.md`). Otherwise all visitors count as one address.
+- **New: lock TeleSaved with a PIN on a shared device.** Turn it on under **Administration → System → Privacy PIN**. The server has had a PIN lock for a while, but no page to set or enter the PIN, and only administrators could unlock.
+  - After signing in, everyone enters the same PIN. TeleSaved locks again after 15 minutes without activity (you can change the time), at sign-out, or with **Lock** in the sidebar. A playing video counts as activity.
+  - After 5 wrong PINs, that user has to wait 1 minute. Each further wrong PIN doubles the wait, up to 1 hour. Administrators can end their own wait with their TeleSaved password, but still need the PIN.
+  - Scripts on the page can't read the cookie that keeps TeleSaved unlocked, and the unlock belongs to the user who entered the PIN.
+  - While locked, user and password management is closed too, and source names are hidden.
 - **Fixed: the time a failed sign-in took showed whether the username exists.** Unknown usernames were refused at once, and existing ones only after the password was checked.
 - **Fixed: saving the setup page removed other settings from `config.json`.** It now keeps settings it doesn't ask for.
 

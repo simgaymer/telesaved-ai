@@ -986,6 +986,7 @@ DEFAULT_GROUPS     = _auth.DEFAULT_GROUPS
 AUTH_SESSION_COOKIE    = _auth.AUTH_SESSION_COOKIE
 AUTH_SESSION_SECONDS   = _auth.AUTH_SESSION_SECONDS
 SIGNIN_LIMITER         = _auth.SIGNIN_LIMITER
+PIN_LIMITER            = _auth.PIN_LIMITER
 # Reverse proxies whose X-Forwarded-For header is believed; empty unless config.json lists some.
 TRUSTED_PROXIES, _invalid_proxies = _signin_limits.parse_trusted_proxies(cfg.get("trusted_proxies"))
 if _invalid_proxies:
@@ -1013,7 +1014,11 @@ def auth_cleanup_sessions():                                    return _auth.aut
 def create_auth_session(user_id):                               return _auth.create_auth_session(user_id)
 def auth_token_from_request(request):                           return _auth.auth_token_from_request(request)
 def auth_current_user(request):                                 return _auth.auth_current_user(request)
-def auth_status_payload(request=None):                          return _auth.auth_status_payload(request=request)
+def auth_status_payload(request=None):
+    payload = _auth.auth_status_payload(request=request)
+    if request is not None and not is_privacy_unlocked(request):
+        payload["source_grants"] = []  # source names are part of what the privacy PIN hides
+    return payload
 def make_auth_response(payload, token=None, max_age=None, clear=False, request=None, redirect_to=None):
     return _auth.make_auth_response(payload, token=token, max_age=max_age, clear=clear, request=request, redirect_to=redirect_to)
 def create_local_user(username, password, display_name="", email="", groups=None, disabled=False):
@@ -1658,7 +1663,8 @@ def required_permission_for_request(request):
     if path.startswith("/api/source-intelligence") or path.startswith("/api/source-pipelines") or path.startswith("/api/telegram"):
         return "sources.manage"
     if path.startswith("/api/privacy"):
-        return "system.admin" if path != "/api/privacy/status" else "library.view"
+        # Everyone signed in must be able to unlock; only administrators set the PIN.
+        return "system.admin" if path == "/api/privacy/settings" else None
     if path.startswith("/api/collections"):
         return "content.manage" if method != "GET" else "admin.view"
     if path.startswith("/api/personal") or path.startswith("/api/watch"):
@@ -1775,7 +1781,8 @@ def refresh_prompts():
     return PROMPTS
 refresh_prompts()
 # ================= PRIVACY / PIN LOCK =================
-PRIVACY_SESSION_TOKENS = {}
+PRIVACY_SESSION_TOKENS = {}  # token -> {"user_id", "expires"}
+PRIVACY_COOKIE = "telesaved_privacy_token"
 PRIVACY_MIN_PIN_LENGTH = 4
 def get_privacy_settings():
     raw = settings_data.setdefault("privacy", {})
@@ -1827,40 +1834,49 @@ def privacy_verify_pin(pin):
 def privacy_expiry_seconds():
     return max(60, int(get_privacy_settings().get("session_timeout_minutes") or 15) * 60)
 def cleanup_privacy_sessions():
-    now = datetime.now().timestamp()
-    expired = [token for token, expiry in PRIVACY_SESSION_TOKENS.items() if float(expiry or 0) <= now]
-    for token in expired:
+    now = time.time()
+    for token in [token for token, session in PRIVACY_SESSION_TOKENS.items() if session["expires"] <= now]:
         PRIVACY_SESSION_TOKENS.pop(token, None)
-def create_privacy_session():
+def create_privacy_session(user_id):
     # Eviction cap: prevent unbounded dict growth (PIN unlock storms).
     if len(PRIVACY_SESSION_TOKENS) > 500:
         cleanup_privacy_sessions()
     token = secrets.token_urlsafe(32)
-    PRIVACY_SESSION_TOKENS[token] = datetime.now().timestamp() + privacy_expiry_seconds()
+    PRIVACY_SESSION_TOKENS[token] = {"user_id": user_id, "expires": time.time() + privacy_expiry_seconds()}
     return token
 def privacy_token_from_request(request):
     # NOTE: query-string branch intentionally removed — tokens in URLs leak via
     # server logs, browser history, and Referer headers. Header + cookie only.
     return (
-        request.headers.get("X-Telesaved-Privacy-Token") or request.cookies.get("telesaved_privacy_token") or ""
+        request.headers.get("X-Telesaved-Privacy-Token") or request.cookies.get(PRIVACY_COOKIE) or ""
     )
 def is_privacy_unlocked(request):
     if not privacy_is_enabled():
         return True
     cleanup_privacy_sessions()
-    token = privacy_token_from_request(request)
-    if not token:
+    session = PRIVACY_SESSION_TOKENS.get(privacy_token_from_request(request))
+    # Only for the user who entered the PIN, not for whoever signs in next on the same browser.
+    if not session or session["user_id"] != (auth_current_user(request) or {}).get("id"):
         return False
-    expiry = PRIVACY_SESSION_TOKENS.get(token)
-    if not expiry or float(expiry) <= datetime.now().timestamp():
-        PRIVACY_SESSION_TOKENS.pop(token, None)
-        return False
-    PRIVACY_SESSION_TOKENS[token] = datetime.now().timestamp() + privacy_expiry_seconds()
+    session["expires"] = time.time() + privacy_expiry_seconds()
     return True
+def set_privacy_cookie(response, request, token):
+    # No max_age: the server ends the session, counting from the last request.
+    response.set_cookie(PRIVACY_COOKIE, token, httponly=True, secure=_auth.request_is_https(request),
+                        samesite="Strict", path="/")
+def end_privacy_session(response, request):
+    PRIVACY_SESSION_TOKENS.pop(privacy_token_from_request(request), None)
+    response.del_cookie(PRIVACY_COOKIE, path="/")
+# What works while locked: the screens to sign in, unlock and sign out. Not the rest of /api/auth/,
+# where an administrator's session could set a new password and use it to clear PIN lockouts.
+PRIVACY_OPEN_PATHS = INTERFACE_PATHS | {
+    "/favicon.ico", "/api/health", "/api/setup/status", "/api/auth/status", "/api/auth/login", "/api/auth/logout",
+    "/api/auth/bootstrap", "/api/auth/oidc/login", "/api/auth/oidc/callback", "/api/privacy/status",
+    "/api/privacy/unlock", "/api/privacy/lock", "/api/privacy/clear-lockout", "/api/privacy/settings"}
 @web.middleware
 async def privacy_middleware(request, handler):
     path = request.path or "/"
-    if path in INTERFACE_PATHS | {"/favicon.ico", "/api/health", "/api/setup/status"} or path.startswith("/api/privacy") or path.startswith("/api/auth/"):
+    if path in PRIVACY_OPEN_PATHS:
         return await handler(request)
     if not privacy_is_enabled() or is_privacy_unlocked(request):
         return await handler(request)
@@ -6185,6 +6201,28 @@ async def api_auth_bootstrap(request):
         max_age=max_age, request=request)
     except Exception as e:
         return web.json_response({"ok": False, "error": str(e)}, status=400)
+def wait_phrase(seconds):
+    minutes = -(-seconds // 60)
+    return "1 minute" if minutes == 1 else f"{minutes} minutes"
+def signin_address(request):
+    return _signin_limits.client_address(
+        request.remote, request.headers.getall("X-Forwarded-For", []), TRUSTED_PROXIES)
+def signin_wait_response(username, address):
+    """The refusal while this username or address is blocked, else None.
+
+    Call it before checking a password, and don't await between it and
+    record_signin_failure() (see SignInLimiter).
+    """
+    wait = SIGNIN_LIMITER.retry_after(username, address)
+    if not wait:
+        return None
+    logger.warning("TeleSaved login rate-limited for username=%s from %s", username, address)
+    return web.json_response({"ok": False, "error": f"Too many failed sign-ins. Try again in {wait_phrase(wait)}."},
+                             status=429, headers={"Retry-After": str(wait)})
+def record_signin_failure(username, address):
+    for lockout in SIGNIN_LIMITER.record_failure(username, address):
+        append_audit_log("system", "login.lockout", lockout)
+    logger.warning("Failed TeleSaved login for username=%s from %s", username, address)
 @routes.post("/api/auth/login")
 async def api_auth_login(request):
     try:
@@ -6195,16 +6233,10 @@ async def api_auth_login(request):
         data = {}
     username = normalize_username(data.get("username"))
     password = str(data.get("password") or "")
-    address = _signin_limits.client_address(
-        request.remote, request.headers.getall("X-Forwarded-For", []), TRUSTED_PROXIES)
-    # Checked before any credentials. Don't await from here to record_failure() (see SignInLimiter).
-    wait = SIGNIN_LIMITER.retry_after(username, address)
-    if wait:
-        logger.warning("TeleSaved login rate-limited for username=%s from %s", username, address)
-        minutes = -(-wait // 60)
-        return web.json_response(
-            {"ok": False, "error": f"Too many failed sign-ins. Try again in {minutes} minute{'' if minutes == 1 else 's'}."},
-            status=429, headers={"Retry-After": str(wait)})
+    address = signin_address(request)
+    refused = signin_wait_response(username, address)
+    if refused is not None:
+        return refused
     user = (auth_data.get("users") or {}).get(username)
     local_allowed = bool((auth_data.get("settings") or {}).get("allow_local_login", True))
     if local_allowed and _auth.check_local_login(password, user):
@@ -6229,16 +6261,16 @@ async def api_auth_login(request):
                 max_age=max_age, request=request)
         except Exception as e:
             logger.warning("TeleSaved LDAP login failed for username=%s: %s", username, e)
-    for lockout in SIGNIN_LIMITER.record_failure(username, address):
-        append_audit_log("system", "login.lockout", lockout)
-    logger.warning("Failed TeleSaved login for username=%s from %s", username, address)
+    record_signin_failure(username, address)
     return web.json_response({"ok": False, "error": "Invalid username or password"}, status=401)
 @routes.post("/api/auth/logout")
 async def api_auth_logout(request):
     token = auth_token_from_request(request)
     if token:
         AUTH_SESSIONS.pop(token, None)
-    return make_auth_response({"ok": True}, clear=True)
+    response = make_auth_response({"ok": True}, clear=True)
+    end_privacy_session(response, request)
+    return response
 @routes.get("/api/auth/admin")
 async def api_auth_admin_payload(request):
     user = auth_current_user(request)
@@ -8134,61 +8166,102 @@ async def api_admin_telegram_metadata_backfill(request):
 @routes.get("/api/admin/database")
 async def api_admin_database(request):
     return web.json_response({"ok": True, "database": sqlite_backend_info()})
+async def json_object(request):
+    try:
+        data = await request.json()
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+def can_clear_pin_lockout(user):
+    return bool(user_has_permission(user, "system.admin") and user.get("auth_backend", "local") == "local"
+                and user.get("password_hash") and (auth_data.get("settings") or {}).get("allow_local_login", True))
+def privacy_status_payload(request, unlocked=None):
+    user = auth_current_user(request) or {}
+    return {
+        **privacy_public_settings(),
+        "unlocked": is_privacy_unlocked(request) if unlocked is None else unlocked,
+        "retry_after": PIN_LIMITER.retry_after(user.get("id")),
+        "can_clear_lockout": can_clear_pin_lockout(user),
+        "version": APP_VERSION,
+    }
+def refuse_wrong_pin(request, pin):
+    """None when the PIN is right, else the refusal. Wrong PINs count towards the user's lockout."""
+    user_id = auth_current_user(request)["id"]
+    wait = PIN_LIMITER.retry_after(user_id)
+    if wait:
+        return web.json_response(
+            {"ok": False, "retry_after": wait, "error": f"Too many wrong PINs. Try again in {wait_phrase(wait)}."},
+            status=429, headers={"Retry-After": str(wait)})
+    if privacy_verify_pin(pin):
+        PIN_LIMITER.reset(user_id)
+        return None
+    wait = PIN_LIMITER.record_failure(user_id)
+    if wait:
+        append_audit_log(user_id, "privacy.lockout", f"Too many wrong PINs: locked out for {wait_phrase(wait)}")
+    return web.json_response({"ok": False, "retry_after": wait, "error": "Incorrect PIN"}, status=403)
 @routes.get("/api/privacy/status")
 async def api_privacy_status(request):
-    public = privacy_public_settings()
-    public["unlocked"] = is_privacy_unlocked(request)
-    public["version"] = APP_VERSION
-    return web.json_response({"ok": True, "privacy": public})
+    return web.json_response({"ok": True, "privacy": privacy_status_payload(request)})
 @routes.post("/api/privacy/unlock")
 async def api_privacy_unlock(request):
-    data = await request.json()
-    pin = str(data.get("pin") or "")
+    data = await json_object(request)
     if not privacy_is_enabled():
-        return web.json_response({"ok": True, "privacy": {**privacy_public_settings(), "unlocked": True}})
-    if not privacy_verify_pin(pin):
-        return web.json_response({"ok": False, "error": "Incorrect PIN"}, status=403)
-    token = create_privacy_session()
-    resp = web.json_response({"ok": True, "token": token, "privacy": {**privacy_public_settings(), "unlocked":
-    True}})
-    resp.set_cookie(
-        "telesaved_privacy_token",
-        token,
-        max_age=privacy_expiry_seconds(),
-        httponly=False,
-        samesite="Strict",
-        path="/",
-    )
+        return web.json_response({"ok": True, "privacy": privacy_status_payload(request)})
+    refused = refuse_wrong_pin(request, str(data.get("pin") or ""))
+    if refused is not None:
+        return refused
+    resp = web.json_response({"ok": True, "privacy": privacy_status_payload(request, unlocked=True)})
+    set_privacy_cookie(resp, request, create_privacy_session(auth_current_user(request)["id"]))
     return resp
 @routes.post("/api/privacy/lock")
 async def api_privacy_lock(request):
-    token = privacy_token_from_request(request)
-    if token:
-        PRIVACY_SESSION_TOKENS.pop(token, None)
-    resp = web.json_response({"ok": True, "privacy": {**privacy_public_settings(), "unlocked": not
-    privacy_is_enabled()}})
-    resp.del_cookie("telesaved_privacy_token", path="/")
+    resp = web.json_response({"ok": True, "privacy": privacy_status_payload(request, unlocked=not privacy_is_enabled())})
+    end_privacy_session(resp, request)
     return resp
+@routes.post("/api/privacy/clear-lockout")
+async def api_privacy_clear_lockout(request):
+    """An administrator ends their own PIN lockout with their password. The PIN is still needed to unlock."""
+    data = await json_object(request)
+    user = auth_current_user(request)
+    if not can_clear_pin_lockout(user):
+        return web.json_response({"ok": False, "error": "Only an administrator with a local password can do this. Wait until the time is up."},
+                                 status=403)
+    user_id, address = user["id"], signin_address(request)
+    refused = signin_wait_response(user_id, address)
+    if refused is not None:
+        return refused
+    if not _auth.check_local_login(str(data.get("password") or ""), user):
+        record_signin_failure(user_id, address)
+        return web.json_response({"ok": False, "error": "Incorrect password"}, status=403)
+    SIGNIN_LIMITER.record_success(user_id, address)
+    if PIN_LIMITER.retry_after(user_id):
+        append_audit_log(user_id, "privacy.lockout.clear", "Ended their PIN lockout with their password")
+    PIN_LIMITER.reset(user_id)
+    return web.json_response({"ok": True, "privacy": privacy_status_payload(request)})
 @routes.get("/api/privacy/settings")
 async def api_privacy_settings_get(request):
-    return web.json_response({"ok": True, "privacy": {**privacy_public_settings(), "unlocked":
-    is_privacy_unlocked(request)}})
+    return web.json_response({"ok": True, "privacy": privacy_status_payload(request)})
 @routes.post("/api/privacy/settings")
 async def api_privacy_settings_post(request):
-    data = await request.json()
+    data = await json_object(request)
     p = get_privacy_settings()
     current_pin = str(data.get("current_pin") or "")
     new_pin = str(data.get("new_pin") or "")
-    if privacy_pin_configured() and not is_privacy_unlocked(request) and not privacy_verify_pin(current_pin):
-        return web.json_response({"ok": False, "error": "Current PIN is required to change privacy settings"},
-        status=403)
+    if not is_privacy_unlocked(request):
+        if not current_pin:
+            return web.json_response({"ok": False, "error": "Current PIN is required to change privacy settings"},
+            status=403)
+        refused = refuse_wrong_pin(request, current_pin)
+        if refused is not None:
+            return refused
     requested_enabled = bool(data.get("enabled", p.get("enabled", False)))
     if new_pin:
         if len(new_pin) < PRIVACY_MIN_PIN_LENGTH:
-            return web.json_response({"ok": False, "error": f"PIN must be at least {PRIVACY_MIN_PIN_LENGTH}characters"}, status=400)
+            return web.json_response({"ok": False, "error": f"PIN must be at least {PRIVACY_MIN_PIN_LENGTH} characters"}, status=400)
         salt, digest = privacy_hash_pin(new_pin)
         p["pin_salt"] = salt
         p["pin_hash"] = digest
+        PRIVACY_SESSION_TOKENS.clear()  # everyone else needs the new PIN
     elif requested_enabled and not privacy_pin_configured():
         return web.json_response({"ok": False, "error": "Set a PIN before enabling privacy lock"}, status=400)
     p["enabled"] = requested_enabled
@@ -8203,10 +8276,17 @@ async def api_privacy_settings_post(request):
     p.get("require_unlock_for_delete", True)))
     settings_data["privacy"] = p
     save_settings()
+    user_id = auth_current_user(request)["id"]
+    append_audit_log(user_id, "privacy.settings", f"PIN lock {'on' if p['enabled'] else 'off'}, "
+                     f"locks after {p['session_timeout_minutes']} min{', new PIN' if new_pin else ''}")
     logger.info("Privacy settings updated: enabled=%s configured=%s timeout=%s", p["enabled"],
     privacy_pin_configured(), p["session_timeout_minutes"])
-    return web.json_response({"ok": True, "privacy": {**privacy_public_settings(), "unlocked":
-    is_privacy_unlocked(request)}})
+    needs_session = not is_privacy_unlocked(request)
+    resp = web.json_response({"ok": True, "privacy": privacy_status_payload(request, unlocked=True)})
+    if needs_session:
+        # Whoever just set or entered the PIN doesn't have to enter it again.
+        set_privacy_cookie(resp, request, create_privacy_session(user_id))
+    return resp
 @routes.get("/api/admin/system")
 async def api_admin_system_get(request):
     return web.json_response({

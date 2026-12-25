@@ -620,6 +620,9 @@ button { font-family: inherit; }
   border-radius: var(--radius-lg); padding: 36px 32px;
   width: 100%; max-width: 360px; box-shadow: var(--shadow);
 }
+.login-card .field-label { display: block; margin: 12px 0 6px; font-size: 13px; }
+.login-card .field { width: 100%; }
+.login-card .form-error { color: var(--danger); font-size: 13px; }
 
 /* ── AUDIO PANEL ── */
 .audio-status-bar {
