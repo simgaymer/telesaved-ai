@@ -57,3 +57,7 @@ Every response carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-r
 ## Reporting issues
 
 For private deployments, report security issues directly to the repository owner/maintainer rather than opening a public issue containing secrets, logs, or media paths.
+
+## How this is tested
+
+[docs/SECURITY_TESTS.md](docs/SECURITY_TESTS.md) lists each security claim with the test that checks it.
