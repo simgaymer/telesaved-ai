@@ -1,10 +1,10 @@
-"""The page and its compiled script (frontend/index.html, frontend/static/app.js), served by TeleSaved itself."""
+"""The page and its compiled script and stylesheet (frontend/index.html, frontend/static/), served by TeleSaved itself."""
 
 import os
 
 import pytest
 
-FILES = ["/", "/static/app.js"]
+FILES = ["/", "/static/app.js", "/static/app.css"]
 
 
 @pytest.mark.parametrize("path", FILES)
@@ -29,6 +29,7 @@ async def test_browser_rechecks_its_copy(client, path):
 
 async def test_script_type_does_not_depend_on_the_server(client):
     assert (await client.get("/static/app.js")).headers["Content-Type"] == "text/javascript; charset=utf-8"
+    assert (await client.get("/static/app.css")).headers["Content-Type"] == "text/css; charset=utf-8"
 
 
 async def test_other_static_paths_are_not_found(client):

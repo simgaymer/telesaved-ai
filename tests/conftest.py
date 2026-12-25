@@ -168,12 +168,8 @@ def file_meta(app_module):
 
 
 def build_web_app(app_module):
-    """Replicate app.main()'s assembly without starting servers or tasks."""
-    from aiohttp import web
-
-    web_app = web.Application(middlewares=[app_module.auth_middleware, app_module.privacy_middleware])
-    web_app.add_routes(app_module.routes)
-    return web_app
+    """The app main() serves, without starting servers or tasks."""
+    return app_module.create_web_app()
 
 
 @pytest.fixture

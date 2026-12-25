@@ -33,7 +33,8 @@ Current source version: **5.2.2 — Setup works on a new server**.
 
 ```text
 app.py                            aiohttp backend and application logic
-frontend/index.html               web page and styles
+frontend/index.html               web page
+frontend/static/app.css           styles
 frontend/src/app.jsx              React interface source
 frontend/static/app.js            the same, compiled: what browsers load
 package.json                      interface build tools (not needed on the server)

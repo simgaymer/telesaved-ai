@@ -167,9 +167,10 @@ Current (single file):
 telesaved-ai/
   app.py                  # 9,465-line monolith — all sections
   frontend/
-    index.html            # page and styles
+    index.html            # page
     src/app.jsx           # React SPA source
     static/app.js         # compiled by `npm run build`, committed
+    static/app.css        # styles
   requirements.txt
   ARCHITECTURE.md         # this document
   docs/SCALING.md         # resource requirements, O(n) hotspots, hardware sizing
@@ -213,6 +214,7 @@ telesaved-ai/
     index.html
     src/app.jsx
     static/app.js
+    static/app.css
   requirements.txt
   ARCHITECTURE.md
 ```

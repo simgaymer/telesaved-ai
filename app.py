@@ -48,6 +48,9 @@ FRONTEND_DIR = os.path.join(APP_DIR, "frontend")
 INDEX_FILE = os.path.join(FRONTEND_DIR, "index.html")
 # The compiled interface, built from frontend/src by "npm run build".
 APP_JS_FILE = os.path.join(FRONTEND_DIR, "static", "app.js")
+APP_CSS_FILE = os.path.join(FRONTEND_DIR, "static", "app.css")
+# Sent to everyone, signed in or not, locked or not: the sign-in and unlock screens need them.
+INTERFACE_PATHS = {"/", "/static/app.js", "/static/app.css"}
 DEFAULT_BASE_PATH = os.environ.get("TELESAVED_BASE_PATH", "/mnt/rda1/.vault/telesaved")
 CONFIG_MISSING = False
 CONFIG_ERROR = ""
@@ -1690,7 +1693,7 @@ def required_permission_for_request(request):
 @web.middleware
 async def auth_middleware(request, handler):
     path = request.path or "/"
-    public_paths = {"/", "/static/app.js", "/favicon.ico", "/api/health", "/api/setup/status", "/api/setup/validate-telegram", "/api/auth/status", "/api/auth/login", "/api/auth/bootstrap", "/api/auth/oidc/login", "/api/auth/oidc/callback"}
+    public_paths = INTERFACE_PATHS | {"/favicon.ico", "/api/health", "/api/setup/status", "/api/setup/validate-telegram", "/api/auth/status", "/api/auth/login", "/api/auth/bootstrap", "/api/auth/oidc/login", "/api/auth/oidc/callback"}
     if path in public_paths:
         return await handler(request)
     if not auth_initialized():
@@ -1855,7 +1858,7 @@ def is_privacy_unlocked(request):
 @web.middleware
 async def privacy_middleware(request, handler):
     path = request.path or "/"
-    if path in {"/", "/static/app.js", "/favicon.ico", "/api/health", "/api/setup/status"} or path.startswith("/api/privacy") or path.startswith("/api/auth/"):
+    if path in INTERFACE_PATHS | {"/favicon.ico", "/api/health", "/api/setup/status"} or path.startswith("/api/privacy") or path.startswith("/api/auth/"):
         return await handler(request)
     if not privacy_is_enabled() or is_privacy_unlocked(request):
         return await handler(request)
@@ -6646,6 +6649,7 @@ def install_check_payload():
     add("config.json", os.path.exists(CONFIG_FILE), CONFIG_FILE if os.path.exists(CONFIG_FILE) else "Missing; first-run wizard can create it")
     add("frontend/index.html", os.path.exists(INDEX_FILE), INDEX_FILE)
     add("frontend/static/app.js", os.path.exists(APP_JS_FILE), APP_JS_FILE)
+    add("frontend/static/app.css", os.path.exists(APP_CSS_FILE), APP_CSS_FILE)
     add("base path", os.path.isdir(BASE_PATH), BASE_PATH)
     add("base path writable", os.access(BASE_PATH, os.W_OK), BASE_PATH)
     add("ffmpeg", bool(shutil.which("ffmpeg")), shutil.which("ffmpeg") or "not found")
@@ -9606,6 +9610,9 @@ async def serve_spa_root(request):
 @routes.get("/static/app.js")
 async def serve_app_js(request):
     return serve_interface_file(APP_JS_FILE, "text/javascript")
+@routes.get("/static/app.css")
+async def serve_app_css(request):
+    return serve_interface_file(APP_CSS_FILE, "text/css")
 @routes.get("/{tail:.*}")
 async def serve_spa_fallback(request):
     if request.match_info["tail"].startswith(("api/", "files/", "previews/", "thumbs/", "scenes/", "static/")):
@@ -9689,13 +9696,28 @@ async def _initial_sync_sources(sources, batch):
             logger.exception("Initial sync failed for source %s: %s", source_ref, e)
     logger.info("Initial sync: all sources scanned")
 # ================= MAIN =================
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    # Everything the interface loads comes from TeleSaved, in files of its own: no inline scripts or
+    # styles, no other hosts, and no other site may show TeleSaved in a frame.
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; "
+        "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+}
+async def add_security_headers(request, response):
+    """Runs just before any response is sent, including files, redirects and errors."""
+    response.headers.update(SECURITY_HEADERS)
+def create_web_app():
+    app = web.Application(client_max_size=1024**3, middlewares=[auth_middleware, privacy_middleware])
+    app.on_response_prepare.append(add_security_headers)
+    app.add_routes(routes)
+    return app
 async def main():
     ensure_directory(get_download_directory())
     ensure_directory(PREVIEW_PATH)
     ensure_directory(THUMB_PATH)
-    app = web.Application(client_max_size=1024**3, middlewares=[auth_middleware, privacy_middleware])
-    app.add_routes(routes)
-    runner = web.AppRunner(app)
+    runner = web.AppRunner(create_web_app())
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", 8080)
     await site.start()

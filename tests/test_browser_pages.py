@@ -8,8 +8,12 @@ skipped when either is missing, except in CI, where that is a failure.
 
 import os
 import shutil
+from urllib.parse import quote
 
 import pytest
+
+import telesaved.oidc as oidc_mod
+from test_oidc import CLIENT_ID, CLIENT_SECRET, idp  # noqa: F401 (idp is a fixture)
 
 IN_CI = bool(os.environ.get("CI"))
 if not IN_CI:
@@ -208,6 +212,43 @@ async def test_a_video_opens_with_all_its_tabs(tab, site, library, make_user):
     await tab.reload()
     await show(tab, "video by address", VIDEO_NAME)
     report(tab)
+
+
+async def test_video_plays(tab, site, library, make_user, app_module):
+    """In the Review Studio player, and opened on its own as the Open button does."""
+    shutil.copy(os.path.join(os.path.dirname(__file__), "data", "synthetic.mp4"),
+                os.path.join(app_module.get_download_directory(), VIDEO))
+    await sign_in(tab, site, make_user)
+    playing = "async v => { v.muted = true; await v.play(); return v.videoWidth; }"
+    tab.watcher.where = "Review Studio player"
+    await tab.goto(site + "/#/admin/review")
+    await show(tab, "Review Studio player", VIDEO_NAME)
+    if not await tab.locator("video").count():
+        await tab.locator(".main").get_by_text(VIDEO_NAME).first.click()
+    assert await tab.locator("video").evaluate(playing) == 64
+    tab.watcher.where = "video in its own tab"
+    await tab.goto(f"{site}/files/{quote(VIDEO)}")
+    assert await tab.locator("video").evaluate(playing) == 64
+    report(tab)
+
+
+async def test_single_sign_on(tab, site, app_module, make_user, idp):
+    """The whole trip: the button, the identity provider on another address, and back, signed in."""
+    make_user("Admin", username="root")
+    oidc_mod._bind({})
+    app_module.oidc_update_settings({
+        "enabled": True, "issuer": idp.issuer, "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
+        "group_mappings": {"admins": ["Admin"]}, "default_groups": ["Users"], "public_base_url": site})
+    try:
+        tab.watcher.where = "single sign-on"
+        await tab.goto(site + "/")
+        await tab.locator('a[href="/api/auth/oidc/login"]').click()
+        await tab.get_by_text("Continue").click()
+        await tab.locator(".sidebar").get_by_text("alice").wait_for()
+        await tab.wait_for_load_state("networkidle")
+        report(tab)
+    finally:
+        oidc_mod._bind({})
 
 
 async def test_an_upgrade_shows_at_the_next_visit(tab, site, app_module, monkeypatch, tmp_path):
