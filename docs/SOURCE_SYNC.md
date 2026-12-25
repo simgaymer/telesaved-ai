@@ -6,7 +6,8 @@ The repository contains the full application source. Runtime state, credentials,
 
 ```text
 app.py                            backend (aiohttp monolith)
-frontend/index.html               page and styles
+frontend/index.html               page
+frontend/static/app.css           styles
 frontend/src/app.jsx              React SPA source
 frontend/static/app.js            compiled interface (npm run build)
 package.json, package-lock.json   interface build tools, pinned

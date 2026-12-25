@@ -58,7 +58,7 @@ PACKAGED_PATHS=(
     NOTICE
 )
 # frontend/static/app.js is built by "npm run build" and committed, so packaging needs no Node.js.
-REQUIRED_PATHS=(app.py telesaved/__init__.py frontend/index.html frontend/static/app.js man/telesaved.8)
+REQUIRED_PATHS=(app.py telesaved/__init__.py frontend/index.html frontend/static/app.js frontend/static/app.css man/telesaved.8)
 # Every command installed in /usr/local/sbin, plus the service itself, ships a man page from man/.
 MAN_PAGES=(telesaved telesaved-telegram-login telesaved-repair-dependencies telesaved-migrate)
 

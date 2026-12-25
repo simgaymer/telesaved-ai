@@ -20,7 +20,7 @@ git checkout "${BRANCH}"
 
 log "Copying live TeleSaved source"
 cp "${APP_DIR}/app.py" ./app.py
-for f in frontend/index.html frontend/src/app.jsx frontend/static/app.js; do
+for f in frontend/index.html frontend/src/app.jsx frontend/static/app.js frontend/static/app.css; do
   [ -f "${APP_DIR}/${f}" ] || fail "${APP_DIR}/${f} not found"
   mkdir -p "$(dirname "${f}")"
   cp "${APP_DIR}/${f}" "./${f}"

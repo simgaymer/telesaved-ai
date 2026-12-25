@@ -13,7 +13,7 @@ import base64
 import json
 import logging
 import time
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 import jwt
 import pytest
@@ -49,6 +49,7 @@ class MockIdP:
         app = web.Application()
         app.router.add_get("/.well-known/openid-configuration", self.discovery)
         app.router.add_get("/jwks", self.jwks)
+        app.router.add_get("/auth", self.sign_in_page)
         app.router.add_post("/token", self.token)
         return app
 
@@ -64,6 +65,12 @@ class MockIdP:
         }
         doc.update(self.discovery_overrides)
         return web.json_response(doc)
+
+    async def sign_in_page(self, request):
+        """What a person sees at the provider; used by the browser test."""
+        back = urlencode({"code": self.issue_code(request.query), "state": request.query["state"]})
+        return web.Response(content_type="text/html",
+                            text=f'<link rel="icon" href="data:,"><a href="{request.query["redirect_uri"]}?{back}">Continue</a>')
 
     async def jwks(self, request):
         self.jwks_calls += 1
