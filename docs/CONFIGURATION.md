@@ -64,7 +64,7 @@ Prompt edits made in AI Tag Studio are stored in `settings.json` under `tag_prom
 AI Tag Studio's learning settings are stored in `settings.json` under `learning`:
 
 - `bulk_weight`: how much a batch decision counts against a one-by-one decision. The default is `0.6` and the allowed range is `0.5`–`0.67`; a value outside it is reset to the default at startup.
-- `model_version` and `trained_at`: written by **Retrain now**.
+- `model_version` and `trained_at`: written by **Retrain now**. If they are missing or older than the stored models, TeleSaved takes them from the models at startup.
 
 The learned models themselves live in the database (see below), so metadata backups include them.
 
