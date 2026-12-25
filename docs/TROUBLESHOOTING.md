@@ -140,6 +140,10 @@ If missing, restart the service — it will be recreated with defaults.
 
 ## User locked out
 
+"Too many failed sign-ins" means that address reached a [sign-in limit](../SECURITY.md#sign-in-limits). Wait for the time shown, or sign in from another device on a different address. Restarting the service also clears it. **Administration → Logs → Audit Log** shows which username and address were blocked. If it happens to several people at once behind a reverse proxy, set [`trusted_proxies`](CONFIGURATION.md#trusted_proxies).
+
+If no password works:
+
 Use a local emergency Admin account. If LDAP is misconfigured, local login remains available unless explicitly disabled. The setup wizard created the initial Admin account; use those credentials.
 
 ## Corrupted SQLite database

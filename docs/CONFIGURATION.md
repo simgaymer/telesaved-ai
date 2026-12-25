@@ -6,9 +6,22 @@ TeleSaved reads `/opt/telesaved/config.json` by default. On first launch, the br
 {
   "api_id": 123456,
   "api_hash": "replace_with_your_telegram_api_hash",
-  "base_path": "/mnt/rda1/.vault/telesaved"
+  "base_path": "/mnt/rda1/.vault/telesaved",
+  "trusted_proxies": []
 }
 ```
+
+## trusted_proxies
+
+TeleSaved counts failed sign-ins by the address they come from (see [SECURITY.md](../SECURITY.md#sign-in-limits)). Behind a reverse proxy or tunnel, every visitor seems to come from the proxy's address, so they share one count.
+
+To count visitors separately, list the proxy's address and restart the service. TeleSaved then takes the visitor's address from the `X-Forwarded-For` header, which the proxy must set. For a proxy or Cloudflare Tunnel on the same machine:
+
+```json
+"trusted_proxies": ["127.0.0.1", "::1"]
+```
+
+Entries are addresses or ranges such as `10.0.0.0/24`. The default is empty: the header is ignored, because anyone who can reach TeleSaved directly could make one up. List only proxies you run. An invalid entry is ignored and named in the log.
 
 ## Important paths
 

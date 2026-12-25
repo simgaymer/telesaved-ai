@@ -27,6 +27,8 @@ import re
 import secrets
 import time
 
+from telesaved.signin_limits import SignInLimiter
+
 logger = logging.getLogger("telesaved")
 
 # ── Module-level config (populated by _bind) ──────────────────────────────────
@@ -35,8 +37,6 @@ _cfg: dict = {}
 # ── Constants ─────────────────────────────────────────────────────────────────
 AUTH_SESSION_COOKIE    = "telesaved_auth_token"
 AUTH_SESSION_SECONDS   = 60 * 60 * 12
-_LOGIN_MAX_ATTEMPTS    = 10
-_LOGIN_WINDOW_SECONDS  = 300  # 5-minute sliding window
 
 PERMISSION_CATALOG = [
     {"id": "*",                "label": "Full system access"},
@@ -82,7 +82,7 @@ DEFAULT_GROUPS = {
 # app.py always point to the same dict objects.
 auth_data:       dict = {}
 AUTH_SESSIONS:   dict = {}
-_LOGIN_ATTEMPTS: dict = {}   # username -> {"count": int, "window_start": float}
+SIGNIN_LIMITER = SignInLimiter()
 
 
 # ── _bind ─────────────────────────────────────────────────────────────────────
@@ -103,9 +103,9 @@ def _bind(cfg: dict):
     loaded = _load_auth_data()
     auth_data.clear()
     auth_data.update(loaded)
-    # AUTH_SESSIONS and _LOGIN_ATTEMPTS are runtime-only; clear on rebind.
+    # AUTH_SESSIONS and SIGNIN_LIMITER are runtime-only; clear on rebind.
     AUTH_SESSIONS.clear()
-    _LOGIN_ATTEMPTS.clear()
+    SIGNIN_LIMITER.clear()
 
 
 # ── Auth data load / save ─────────────────────────────────────────────────────
@@ -248,28 +248,6 @@ def _auth_default_data():
     }
 
 
-# ── Login rate limiting ───────────────────────────────────────────────────────
-
-def _login_check_and_record_failure(username: str) -> bool:
-    """Return True if the account is locked (too many recent failures).
-    Record a new failure unconditionally (call after a failed attempt).
-    """
-    now = time.time()
-    entry = _LOGIN_ATTEMPTS.get(username)
-    if entry and (now - entry["window_start"]) >= _LOGIN_WINDOW_SECONDS:
-        entry = None  # window expired — reset
-    if entry is None:
-        _LOGIN_ATTEMPTS[username] = {"count": 1, "window_start": now}
-        return False
-    entry["count"] += 1
-    return entry["count"] > _LOGIN_MAX_ATTEMPTS
-
-
-def _login_clear_failures(username: str) -> None:
-    """Clear failure record on successful login."""
-    _LOGIN_ATTEMPTS.pop(username, None)
-
-
 # ── Normalisation helpers ─────────────────────────────────────────────────────
 
 def normalize_group_name(value):
@@ -331,6 +309,21 @@ def verify_password(password, user):
         return hmac.compare_digest(digest, str(user.get("password_hash") or ""))
     except Exception:
         return False
+
+
+# Stands in for accounts that can't sign in with a local password; no password matches it.
+_DECOY_USER = {"password_salt": "0" * 32, "password_hash": "0" * 64}
+
+
+def check_local_login(password, user):
+    """True when user may sign in with this local password.
+
+    Hashes the password even when there is no such account. Hashing is slow on purpose, so
+    skipping it would show which usernames exist by how fast the answer comes.
+    """
+    usable = bool(user and not user.get("disabled") and user.get("auth_backend", "local") == "local"
+                  and user.get("password_hash") and user.get("password_salt"))
+    return verify_password(password, user if usable else _DECOY_USER) and usable
 
 
 def sanitized_user(user_id, user=None):

@@ -7,6 +7,12 @@
   - The source is now `frontend/src/app.jsx`, and `npm run build` compiles it. The result is committed, so installing or packaging TeleSaved needs no Node.js. CI fails if it doesn't match the source.
 - **The browser now enforces strict rules on every TeleSaved page.** It runs scripts and loads styles, images and video only from TeleSaved, and no other site can show TeleSaved inside its own pages. So a mistake in one page can't be used to run someone else's code. The rules are sent as security headers with every response, including files, redirects and errors.
   - If you show TeleSaved inside another page, such as a dashboard tile, that stops working. Link to it instead.
+- **Password guessing is slowed down by address as well as by username.** Failed sign-ins used to be counted only by username, so someone could try many usernames freely, or lock you out by failing on purpose with yours.
+  - 10 failures for one username from one address in 5 minutes block that username from that address only. 50 failures from one address block all password sign-ins from it. People already signed in aren't affected.
+  - The sign-in page says how long to wait, and lockouts are written to the audit log.
+  - If TeleSaved is behind a reverse proxy or tunnel, list it in the new `trusted_proxies` setting in `config.json` (see `docs/CONFIGURATION.md`). Otherwise all visitors count as one address.
+- **Fixed: the time a failed sign-in took showed whether the username exists.** Unknown usernames were refused at once, and existing ones only after the password was checked.
+- **Fixed: saving the setup page removed other settings from `config.json`.** It now keeps settings it doesn't ask for.
 
 ## 5.2.2 — Setup works on a new server
 
