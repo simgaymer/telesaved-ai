@@ -16,11 +16,13 @@ Import-time contract (runs before any test module is collected):
 runs by re-calling ``telesaved.auth._bind``.
 """
 
+import asyncio
 import atexit
 import os
 import shutil
 import sys
 import tempfile
+import time
 import types
 
 import pytest
@@ -165,6 +167,23 @@ def file_meta(app_module):
     yield _set
     for rel_path in added:
         app_module.metadata_store.pop(rel_path, None)
+
+
+async def remove_served_file(path):
+    """Delete a file the app may just have sent.
+
+    aiohttp closes it in the background after the reply, and Windows can't delete an open file.
+    """
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            return os.remove(path)
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            await asyncio.sleep(0.05)
 
 
 def build_web_app(app_module):

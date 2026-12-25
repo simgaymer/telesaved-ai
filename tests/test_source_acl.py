@@ -1,28 +1,10 @@
 """Characterization tests for per-source access control (app.py source ACL)."""
 
-import asyncio
 import os
 import shutil
-import time
 
 import pytest
-
-
-async def _remove_served(path):
-    """Delete a file the app may just have sent.
-
-    aiohttp closes it in the background after the reply, and Windows can't delete an open file.
-    """
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            return os.remove(path)
-        except FileNotFoundError:
-            return
-        except PermissionError:
-            if time.monotonic() > deadline:
-                raise
-            await asyncio.sleep(0.05)
+from conftest import remove_served_file
 
 
 @pytest.fixture
@@ -48,7 +30,7 @@ async def media(app_module, file_meta):
     for rel_path in indexed:
         app_module.tags.pop(rel_path, None)
     for abs_path in created:
-        await _remove_served(abs_path)
+        await remove_served_file(abs_path)
     for sub in ("srcA", "srcB"):
         shutil.rmtree(os.path.join(root, sub), ignore_errors=True)
 

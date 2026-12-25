@@ -13,6 +13,7 @@ import time
 from urllib.parse import quote
 
 import pytest
+from conftest import build_web_app, remove_served_file
 
 import telesaved.oidc as oidc_mod
 from test_oidc import CLIENT_ID, CLIENT_SECRET, idp  # noqa: F401 (idp is a fixture)
@@ -117,8 +118,6 @@ async def chrome():
 @pytest.fixture
 async def site(aiohttp_server, app_module, fresh_auth, monkeypatch):
     """The real app on a local port, as a configured server."""
-    from conftest import build_web_app
-
     monkeypatch.setattr(app_module, "api_id", 1)
     monkeypatch.setattr(app_module, "api_hash", "synthetic")
     monkeypatch.setattr(app_module, "CONFIG_MISSING", False)
@@ -135,7 +134,7 @@ async def tab(chrome, site):
 
 
 @pytest.fixture
-def library(app_module, monkeypatch):
+async def library(app_module, monkeypatch):
     """One synthetic video with everything the pages can show."""
     app = app_module
     files = {
@@ -168,8 +167,7 @@ def library(app_module, monkeypatch):
     for store in (app.tags, app.scores_store, app.metadata_store):
         store.pop(VIDEO, None)
     for path in files:
-        if os.path.exists(path):
-            os.remove(path)
+        await remove_served_file(path)
     shutil.rmtree(os.path.join(app.FRAME_PATH, VIDEO_NAME), ignore_errors=True)
 
 

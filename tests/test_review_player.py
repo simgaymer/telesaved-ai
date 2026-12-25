@@ -14,6 +14,7 @@ import re
 from urllib.parse import quote
 
 import pytest
+from conftest import remove_served_file
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -29,7 +30,7 @@ def _ffprobe_json(video_codec="hevc", pix_fmt="yuv420p", audio_codec="aac", fmt=
 
 
 @pytest.fixture
-def synthetic_video(app_module):
+async def synthetic_video(app_module):
     """Write a tiny fake .mp4 under the download dir and index it; removed afterwards."""
     made = []
 
@@ -46,10 +47,7 @@ def synthetic_video(app_module):
     for rel_path, abs_path in made:
         app_module.tags.pop(rel_path, None)
         app_module.review_skip_map().pop(rel_path, None)
-        try:
-            os.remove(abs_path)
-        except FileNotFoundError:
-            pass
+        await remove_served_file(abs_path)
     app_module._media_info_cache.clear()
 
 
