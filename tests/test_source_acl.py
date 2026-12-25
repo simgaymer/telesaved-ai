@@ -4,10 +4,11 @@ import os
 import shutil
 
 import pytest
+from conftest import remove_served_file
 
 
 @pytest.fixture
-def media(app_module, file_meta):
+async def media(app_module, file_meta):
     """media(rel_path, source_ref=None) -> creates a real file under the download dir."""
     created, indexed = [], []
     root = app_module.get_download_directory()
@@ -29,10 +30,7 @@ def media(app_module, file_meta):
     for rel_path in indexed:
         app_module.tags.pop(rel_path, None)
     for abs_path in created:
-        try:
-            os.remove(abs_path)
-        except FileNotFoundError:
-            pass
+        await remove_served_file(abs_path)
     for sub in ("srcA", "srcB"):
         shutil.rmtree(os.path.join(root, sub), ignore_errors=True)
 

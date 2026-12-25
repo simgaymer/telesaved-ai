@@ -10,6 +10,7 @@ import shutil
 from urllib.parse import quote
 
 import pytest
+from conftest import remove_served_file
 
 # What the frontend's Audio tab switches on. Keep in step with telesaved/audio.py.
 AUDIO_STATUSES = {"not_analyzed", "complete", "failed", "missing_file", "analyzing"}
@@ -17,7 +18,7 @@ TRANSCRIPT_STATUSES = {"not_requested", "complete", "no_audio", "failed", "unava
 
 
 @pytest.fixture
-def indexed(app_module):
+async def indexed(app_module):
     added, dirs = [], []
 
     def _add(rel_path, meta=None, scores=None):
@@ -37,8 +38,8 @@ def indexed(app_module):
     for path in dirs:
         if os.path.isdir(path):
             shutil.rmtree(path, ignore_errors=True)
-        elif os.path.exists(path):
-            os.remove(path)
+        else:
+            await remove_served_file(path)
 
 
 async def _detail(client, headers, token, path):

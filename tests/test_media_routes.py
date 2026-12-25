@@ -7,13 +7,14 @@ import os
 from urllib.parse import quote
 
 import pytest
+from conftest import remove_served_file
 
 OWN_FILES = ["auth.json", "telesaved.db", "settings.json", "state.json", "telesaved.log", "zz-planted.key"]
 KINDS = ["files", "playback", "thumbs", "previews", "scenes", "frame-preview"]
 
 
 @pytest.fixture
-def lib(app_module, monkeypatch):
+async def lib(app_module, monkeypatch):
     """lib.add(rel_path, source_ref) indexes a video and creates every file the media routes serve for it."""
     app = app_module
     made, indexed = [], []
@@ -56,8 +57,7 @@ def lib(app_module, monkeypatch):
         app.tags.pop(rel_path, None)
         app.metadata_store.pop(rel_path, None)
     for abs_path in made:
-        if os.path.exists(abs_path):
-            os.remove(abs_path)
+        await remove_served_file(abs_path)
 
 
 @pytest.fixture
