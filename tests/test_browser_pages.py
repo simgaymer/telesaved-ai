@@ -6,8 +6,10 @@ Synthetic data only. Uses the installed Chrome through Playwright, in a fresh pr
 skipped when either is missing, except in CI, where that is a failure.
 """
 
+import asyncio
 import os
 import shutil
+import time
 from urllib.parse import quote
 
 import pytest
@@ -66,6 +68,10 @@ class Watcher:
 
     def __init__(self, page, origin):
         self.where, self.problems = "start", []
+        self.running, self.changed = set(), time.monotonic()
+        page.on("request", lambda r: self._track(self.running.add, r))
+        page.on("requestfinished", lambda r: self._track(self.running.discard, r))
+        page.on("requestfailed", lambda r: self._track(self.running.discard, r))
         page.on("pageerror", lambda e: self._add(f"exception: {e}"))
         page.on("console", lambda m: m.type == "error" and self._add(f"console error: {m.text}"))
         page.on("response", lambda r: r.url.startswith(origin) and r.status >= 400
@@ -76,6 +82,20 @@ class Watcher:
 
     def _add(self, text):
         self.problems.append(f"[{self.where}] {text}")
+
+    def _track(self, change, request):
+        change(request)
+        self.changed = time.monotonic()
+
+    async def settled(self):
+        """Wait until no request has run for half a second.
+
+        Playwright's "networkidle" can't do this: it happens once per document, not per #/page.
+        """
+        deadline = time.monotonic() + 15
+        while self.running or time.monotonic() - self.changed < 0.5:
+            assert time.monotonic() < deadline, f"[{self.where}] still loading: {[r.url for r in self.running]}"
+            await asyncio.sleep(0.05)
 
 
 @pytest.fixture
@@ -170,11 +190,11 @@ async def show(tab, name, text, area=".main"):
         shown = (await (place if await place.count() else tab.locator("body")).inner_text())[:300]
         tab.watcher.problems.append(f"[{name}] never showed {text!r}; the window shows: {shown!r}")
         report(tab)
-    await tab.wait_for_load_state("networkidle")
+    await tab.watcher.settled()
 
 
 def finished(tab, address):
-    """Wait for a request the block starts. "networkidle" can't: it happens once per document, not per #/page."""
+    """Wait for a request that the block starts."""
     return tab.expect_event("requestfinished", lambda r: address in r.url)
 
 
@@ -250,7 +270,7 @@ async def test_single_sign_on(tab, site, app_module, make_user, idp):
         await tab.locator('a[href="/api/auth/oidc/login"]').click()
         await tab.get_by_text("Continue").click()
         await tab.locator(".sidebar").get_by_text("alice").wait_for()
-        await tab.wait_for_load_state("networkidle")
+        await tab.watcher.settled()
         report(tab)
     finally:
         oidc_mod._bind({})
@@ -306,7 +326,7 @@ async def test_privacy_pin(tab, site, library, make_user, app_module, monkeypatc
         await pin.fill("0000")
         await tab.get_by_role("button", name="Unlock").click()
         await card.get_by_text("Incorrect PIN" if n < 4 else "Too many wrong PINs. Try again in").wait_for()
-        await tab.wait_for_load_state("networkidle")
+        await tab.watcher.settled()
     assert await pin.is_disabled()
     await tab.reload()  # the wait is the server's, so a reload doesn't end it
     await card.get_by_text("Too many wrong PINs. Try again in").wait_for()
@@ -349,7 +369,7 @@ async def test_first_run_creates_the_admin_account(tab, site):
     await tab.locator("input[autocomplete=new-password]").fill(PASSWORD)
     await tab.get_by_role("button", name="Create Account & Sign In").click()
     await tab.locator(".sidebar").wait_for()
-    await tab.wait_for_load_state("networkidle")
+    await tab.watcher.settled()
     report(tab)
 
 
@@ -394,5 +414,5 @@ async def test_setup_wizard(tab, site, app_module, monkeypatch, tmp_path):
     monkeypatch.setattr(app_module, "CONFIG_MISSING", False)
     monkeypatch.setattr(app_module, "SETUP_SAVED", False)
     await tab.locator(".sidebar").wait_for()
-    await tab.wait_for_load_state("networkidle")
+    await tab.watcher.settled()
     report(tab)
