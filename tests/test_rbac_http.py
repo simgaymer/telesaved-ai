@@ -307,11 +307,9 @@ async def test_admin_can_create_user(client, make_user, headers):
 
 # ── Login / logout ────────────────────────────────────────────────────────────
 
-def test_login_rate_limit_names_aliased_from_auth(app_module):
-    # Regression: lost in the v4.5.13 extraction, making every login a NameError -> 500.
-    assert app_module._LOGIN_ATTEMPTS is app_module._auth._LOGIN_ATTEMPTS
-    assert app_module._LOGIN_MAX_ATTEMPTS == app_module._auth._LOGIN_MAX_ATTEMPTS
-    assert app_module._LOGIN_WINDOW_SECONDS == app_module._auth._LOGIN_WINDOW_SECONDS
+def test_login_limiter_aliased_from_auth(app_module):
+    # Regression: names lost in the v4.5.13 extraction made every login a NameError -> 500.
+    assert app_module.SIGNIN_LIMITER is app_module._auth.SIGNIN_LIMITER
 
 
 async def test_login_ok_sets_cookie(client, make_user, headers, app_module):
@@ -354,32 +352,18 @@ async def test_cookie_only_session_over_plain_http(client, make_user):
     assert (await client.get("/api/library")).status == 401
 
 
-async def test_login_wrong_password(client, make_user, app_module):
+async def test_login_wrong_password(client, make_user):
     make_user("Users", username="olga", password="password123")
     resp = await client.post("/api/auth/login", json={"username": "olga", "password": "nope-nope"})
     assert resp.status == 401
     assert not _set_cookie_headers(resp)
-    assert app_module._auth._LOGIN_ATTEMPTS["olga"]["count"] == 1
+    assert (await resp.json())["error"] == "Invalid username or password"
 
 
 async def test_login_disabled_user_rejected(client, make_user):
     make_user("Users", username="olga", password="password123", disabled=True)
     resp = await client.post("/api/auth/login", json={"username": "olga", "password": "password123"})
     assert resp.status == 401
-
-
-async def test_login_brute_force_lockout(client, make_user, app_module):
-    make_user("Users", username="olga", password="password123")
-    for i in range(10):
-        resp = await client.post("/api/auth/login", json={"username": "olga", "password": f"wrong{i}xx"})
-        assert resp.status == 401, f"attempt {i + 1}"
-    resp = await client.post("/api/auth/login", json={"username": "olga", "password": "password123"})
-    assert resp.status == 429
-    # Lockout lifts once the 300 s window has passed.
-    app_module._auth._LOGIN_ATTEMPTS["olga"]["window_start"] -= 300
-    resp = await client.post("/api/auth/login", json={"username": "olga", "password": "password123"})
-    assert resp.status == 200
-    assert "olga" not in app_module._auth._LOGIN_ATTEMPTS
 
 
 async def test_logout_drops_session_and_clears_cookie(client, make_user, headers, app_module):

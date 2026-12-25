@@ -39,6 +39,7 @@ import telesaved.tag_studio as _tag_studio
 import telesaved.learning as _learning
 import telesaved.migration as _migration
 import telesaved.sources as _sources
+import telesaved.signin_limits as _signin_limits
 import telesaved.playback as _playback
 # ================= CONFIG =================
 APP_DIR = os.path.dirname(__file__)
@@ -984,9 +985,12 @@ PERMISSION_CATALOG = _auth.PERMISSION_CATALOG
 DEFAULT_GROUPS     = _auth.DEFAULT_GROUPS
 AUTH_SESSION_COOKIE    = _auth.AUTH_SESSION_COOKIE
 AUTH_SESSION_SECONDS   = _auth.AUTH_SESSION_SECONDS
-_LOGIN_ATTEMPTS        = _auth._LOGIN_ATTEMPTS
-_LOGIN_MAX_ATTEMPTS    = _auth._LOGIN_MAX_ATTEMPTS
-_LOGIN_WINDOW_SECONDS  = _auth._LOGIN_WINDOW_SECONDS
+SIGNIN_LIMITER         = _auth.SIGNIN_LIMITER
+# Reverse proxies whose X-Forwarded-For header is believed; empty unless config.json lists some.
+TRUSTED_PROXIES, _invalid_proxies = _signin_limits.parse_trusted_proxies(cfg.get("trusted_proxies"))
+if _invalid_proxies:
+    logger.warning("Ignoring invalid trusted_proxies in config.json (use addresses like 127.0.0.1 or 10.0.0.0/24): %s",
+                   ", ".join(_invalid_proxies))
 # Forwarding defs — all existing callsites in app.py resolve unchanged.
 def ldap_default_settings():                                    return _auth.ldap_default_settings()
 def identity_default_data():                                    return _auth.identity_default_data()
@@ -1014,8 +1018,6 @@ def make_auth_response(payload, token=None, max_age=None, clear=False, request=N
     return _auth.make_auth_response(payload, token=token, max_age=max_age, clear=clear, request=request, redirect_to=redirect_to)
 def create_local_user(username, password, display_name="", email="", groups=None, disabled=False):
     return _auth.create_local_user(username, password, display_name=display_name, email=email, groups=groups, disabled=disabled)
-def _login_check_and_record_failure(username):  return _auth._login_check_and_record_failure(username)
-def _login_clear_failures(username):            return _auth._login_clear_failures(username)
 # ================= LDAP IDENTITY BACKEND =================
 def ldap_settings_current():
     ensure_identity_defaults(auth_data)
@@ -6189,18 +6191,24 @@ async def api_auth_login(request):
         data = await request.json()
     except Exception:
         data = {}
+    if not isinstance(data, dict):
+        data = {}
     username = normalize_username(data.get("username"))
     password = str(data.get("password") or "")
-    # Check rate limit before touching any credentials
-    if username:
-        entry = _LOGIN_ATTEMPTS.get(username, {})
-        if entry.get("count", 0) >= _LOGIN_MAX_ATTEMPTS and (time.time() - entry.get("window_start", 0)) < _LOGIN_WINDOW_SECONDS:
-            logger.warning("TeleSaved login rate-limited for username=%s", username)
-            return web.json_response({"ok": False, "error": "Too many login attempts. Please try again later."}, status=429)
+    address = _signin_limits.client_address(
+        request.remote, request.headers.getall("X-Forwarded-For", []), TRUSTED_PROXIES)
+    # Checked before any credentials. Don't await from here to record_failure() (see SignInLimiter).
+    wait = SIGNIN_LIMITER.retry_after(username, address)
+    if wait:
+        logger.warning("TeleSaved login rate-limited for username=%s from %s", username, address)
+        minutes = -(-wait // 60)
+        return web.json_response(
+            {"ok": False, "error": f"Too many failed sign-ins. Try again in {minutes} minute{'' if minutes == 1 else 's'}."},
+            status=429, headers={"Retry-After": str(wait)})
     user = (auth_data.get("users") or {}).get(username)
     local_allowed = bool((auth_data.get("settings") or {}).get("allow_local_login", True))
-    if local_allowed and user and not user.get("disabled") and user.get("auth_backend", "local") == "local" and verify_password(password, user):
-        _login_clear_failures(username)
+    if local_allowed and _auth.check_local_login(password, user):
+        SIGNIN_LIMITER.record_success(username, address)
         user["last_login"] = now_stamp()
         save_auth_data()
         token, max_age = create_auth_session(username)
@@ -6211,7 +6219,7 @@ async def api_auth_login(request):
             ldap_result = ldap_authenticate(username, password)
             ldap_user = (auth_data.get("users") or {}).get(username)
             if ldap_user and not ldap_user.get("disabled"):
-                _login_clear_failures(username)
+                SIGNIN_LIMITER.record_success(username, address)
                 ldap_user["last_login"] = now_stamp()
                 save_auth_data()
                 token, max_age = create_auth_session(username)
@@ -6221,10 +6229,9 @@ async def api_auth_login(request):
                 max_age=max_age, request=request)
         except Exception as e:
             logger.warning("TeleSaved LDAP login failed for username=%s: %s", username, e)
-    # Record failure (also handles first-failure init via the helper)
-    if username:
-        _login_check_and_record_failure(username)
-    logger.warning("Failed TeleSaved login for username=%s", username)
+    for lockout in SIGNIN_LIMITER.record_failure(username, address):
+        append_audit_log("system", "login.lockout", lockout)
+    logger.warning("Failed TeleSaved login for username=%s from %s", username, address)
     return web.json_response({"ok": False, "error": "Invalid username or password"}, status=401)
 @routes.post("/api/auth/logout")
 async def api_auth_logout(request):
@@ -6702,7 +6709,10 @@ async def api_setup_save(request):
             return web.json_response({"ok": False, "error": f"Base path is not writable: {new_base_path}"},
             status=400)
         accounts_kept = carry_accounts_to(new_base_path)
-        payload = {"api_id": new_api_id, "api_hash": new_api_hash, "base_path": new_base_path}
+        # Keep settings this page doesn't ask for, such as trusted_proxies.
+        existing = load_json(CONFIG_FILE, {})
+        payload = {**(existing if isinstance(existing, dict) else {}),
+                   "api_id": new_api_id, "api_hash": new_api_hash, "base_path": new_base_path}
         tmp = f"{CONFIG_FILE}.tmp"
         with open(tmp, "w") as f:
             json.dump(payload, f, indent=2)

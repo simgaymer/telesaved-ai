@@ -1,5 +1,6 @@
 {
   "api_id": 123456,
   "api_hash": "replace_with_your_telegram_api_hash",
-  "base_path": "/mnt/rda1/.vault/telesaved"
+  "base_path": "/mnt/rda1/.vault/telesaved",
+  "trusted_proxies": []
 }

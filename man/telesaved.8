@@ -156,6 +156,13 @@ and
 and the data folder
 .BR base_path .
 Written by the setup page.
+.IP
+.BR trusted_proxies ,
+a list that is empty by default, names the reverse proxies (addresses or
+ranges such as 10.0.0.0/24) whose
+.B X\-Forwarded\-For
+header is used to tell visitors apart when failed sign\-ins are counted.
+Restart the service after changing it.
 .TP
 .I /opt/telesaved/telesaved_session.session
 The Telegram login. Anyone with this file can use the account.

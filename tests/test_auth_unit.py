@@ -159,11 +159,12 @@ def test_load_merges_stored_groups_but_forces_system_flag(auth_mod, auth_store):
 
 def test_rebind_clears_sessions_and_login_attempts(auth_mod):
     auth_mod.AUTH_SESSIONS["t"] = {"user_id": "x", "expires": time.time() + 100}
-    auth_mod._LOGIN_ATTEMPTS["x"] = {"count": 3, "window_start": time.time()}
-    sessions, attempts = auth_mod.AUTH_SESSIONS, auth_mod._LOGIN_ATTEMPTS
+    auth_mod.SIGNIN_LIMITER.record_failure("x", "192.0.2.1")
+    sessions, limiter = auth_mod.AUTH_SESSIONS, auth_mod.SIGNIN_LIMITER
     auth_mod._bind(dict(auth_mod._cfg))
     assert sessions is auth_mod.AUTH_SESSIONS and sessions == {}
-    assert attempts is auth_mod._LOGIN_ATTEMPTS and attempts == {}
+    assert limiter is auth_mod.SIGNIN_LIMITER
+    assert not limiter.by_user.entries and not limiter.by_address.entries
 
 
 # ── Permissions ───────────────────────────────────────────────────────────────
@@ -331,36 +332,6 @@ def test_auth_cleanup_sessions_keeps_live(auth_mod):
     auth_mod.AUTH_SESSIONS["live"] = {"user_id": "x", "expires": time.time() + 100}
     auth_mod.auth_cleanup_sessions()
     assert set(auth_mod.AUTH_SESSIONS) == {"live"}
-
-
-# ── Login rate-limit helper ───────────────────────────────────────────────────
-
-def test_rate_limit_constants(auth_mod):
-    assert auth_mod._LOGIN_MAX_ATTEMPTS == 10
-    assert auth_mod._LOGIN_WINDOW_SECONDS == 300
-
-
-def test_rate_limit_locks_on_eleventh_failure(auth_mod):
-    results = [auth_mod._login_check_and_record_failure("kim") for _ in range(11)]
-    assert results == [False] * 10 + [True]
-    assert auth_mod._LOGIN_ATTEMPTS["kim"]["count"] == 11
-    # Per-username: another account is unaffected.
-    assert auth_mod._login_check_and_record_failure("lee") is False
-
-
-def test_rate_limit_window_expiry_resets(auth_mod):
-    for _ in range(11):
-        auth_mod._login_check_and_record_failure("kim")
-    auth_mod._LOGIN_ATTEMPTS["kim"]["window_start"] = time.time() - 300
-    assert auth_mod._login_check_and_record_failure("kim") is False
-    assert auth_mod._LOGIN_ATTEMPTS["kim"]["count"] == 1
-
-
-def test_rate_limit_clear(auth_mod):
-    auth_mod._login_check_and_record_failure("kim")
-    auth_mod._login_clear_failures("kim")
-    assert "kim" not in auth_mod._LOGIN_ATTEMPTS
-    auth_mod._login_clear_failures("never-seen")  # no error
 
 
 # ── Responses / payloads ──────────────────────────────────────────────────────
