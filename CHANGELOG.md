@@ -31,6 +31,7 @@
     - **Concurrent downloads** (**Administration → System**)
   - What the AI learned was not lost: the models are in the database and stayed in use. But after a restart the Learning page said that no model was trained yet, and the next retrain started again at version 1. The version and date now come back by themselves.
   - Restoring a metadata backup now also applies its **Concurrent downloads** setting at once.
+- **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 
 ## 5.2.2 — Setup works on a new server
 
