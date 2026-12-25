@@ -2097,9 +2097,13 @@ def message_matches_source_media_filter(message, source_profile):
         return kind in {"video", "document", "audio", "photo"}
     return kind == "video"
 def save_settings():
+    # Start from everything in settings_data, so a new setting can't be forgotten here. The keys
+    # below replace the stored value with a cleaned-up one. Never put anything secret or temporary
+    # in settings_data: it all goes to disk and into backups.
     save_json(
         SETTINGS_FILE,
         {
+            **settings_data,
             "tag_weights": TAG_WEIGHTS,
             "tag_thresholds": TAG_THRESHOLDS,
             "auto_refresh": settings_data.get("auto_refresh", "10"),
@@ -2796,14 +2800,29 @@ _pipeline._bind({
 # callsites that declare `global faiss_index, faiss_keys` work unchanged.
 faiss_index = _pipeline.faiss_index
 faiss_keys  = _pipeline.faiss_keys
+def use_stored_learned_models():
+    """Give the pipeline the models of the last retrain. If settings.json has an older model version
+    than the models (up to 5.2.2 it was lost at every restart), take it from the models, so the next
+    retrain doesn't reuse a version number."""
+    models = _state.load_learned_models()
+    newest = max(models.values(), key=lambda m: int(m.get("version") or 0), default={})
+    learning = get_learning_settings()
+    try:
+        saved_version = int(learning.get("model_version") or 0)
+    except (TypeError, ValueError):
+        saved_version = 0
+    if int(newest.get("version") or 0) > saved_version:
+        learning["model_version"] = int(newest["version"])
+        learning["trained_at"] = newest.get("trained_at") or ""
+    _pipeline.set_learned_models(models)
 def sync_pipeline_tag_config():
     """Point the pipeline at the current weights, thresholds and prompts. Needed after anything
     that replaces those objects (a backup restore) or changes prompts (AI Tag Studio)."""
     _pipeline._cfg["TAG_WEIGHTS"] = TAG_WEIGHTS
     _pipeline._cfg["TAG_THRESHOLDS"] = TAG_THRESHOLDS
     _pipeline.set_prompts(refresh_prompts())
-    _pipeline.set_learned_models(_state.load_learned_models())
-_pipeline.set_learned_models(_state.load_learned_models())
+    use_stored_learned_models()
+use_stored_learned_models()
 # Forwarding aliases — all existing call sites resolve through these names.
 def run_nudenet_analysis(frame_paths, threshold=None):
     return _pipeline.run_nudenet_analysis(frame_paths, threshold=threshold)
@@ -8777,6 +8796,8 @@ async def api_admin_backups_restore(request):
                 return web.json_response({"ok": False, "error": "Invalid backup filename"}, status=400)
             tmp_path = safe_join(BACKUP_PATH, filename)
         result = await asyncio.to_thread(restore_metadata_backup, tmp_path)
+        # Here, not in the restore's thread: it can wake downloads waiting on this event loop.
+        _sources.set_download_concurrency(get_download_concurrency())
         _actor = (auth_current_user(request) or {}).get("username") or "system"
         append_audit_log(_actor, "backup.restore", "Restored backup")
         return web.json_response({"ok": True, "result": result})

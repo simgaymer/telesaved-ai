@@ -13,6 +13,14 @@
   - If TeleSaved is behind a reverse proxy or tunnel, list it in the new `trusted_proxies` setting in `config.json` (see `docs/CONFIGURATION.md`). Otherwise all visitors count as one address.
 - **Fixed: the time a failed sign-in took showed whether the username exists.** Unknown usernames were refused at once, and existing ones only after the password was checked.
 - **Fixed: saving the setup page removed other settings from `config.json`.** It now keeps settings it doesn't ask for.
+- **Fixed: four settings were lost at every restart.** They worked until TeleSaved restarted, but were never written to `settings.json`, so they were missing from metadata backups too. This affects every version that has them, up to 5.2.2.
+  - **What to do:** after upgrading, enter these again once if you had changed them:
+    - your own prompts for tags (**AI Tag Studio**)
+    - the bulk weight (**AI Tag Studio → Learning**)
+    - browser playback copies: which videos get one, the encoder and the quality (**Administration → System**)
+    - **Concurrent downloads** (**Administration → System**)
+  - What the AI learned was not lost: the models are in the database and stayed in use. But after a restart the Learning page said that no model was trained yet, and the next retrain started again at version 1. The version and date now come back by themselves.
+  - Restoring a metadata backup now also applies its **Concurrent downloads** setting at once.
 
 ## 5.2.2 — Setup works on a new server
 
