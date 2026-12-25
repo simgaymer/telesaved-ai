@@ -14,8 +14,12 @@ leave it able to build a working package. In the same change:
 - **New data file the app writes** next to `app.py`: make sure it is *not* in `PACKAGED_PATHS`, and
   add its name to the leak check in `validate_package_tree`.
 - **CLIP pin**: change it in `requirements.txt` and the builder together.
+- **Interface**: the source is `frontend/src/app.jsx`; browsers load `frontend/static/app.js`. After a
+  change run `npm ci --ignore-scripts` (once) and `npm run build`, and commit both. A new file that
+  `index.html` loads needs a route in `app.py`, a place in both middlewares' public paths and an
+  entry in `REQUIRED_PATHS`. Never load anything from another host.
 - **Version**: bump `APP_VERSION` in `app.py`; the builder reads it from there. Also update the
-  sidebar badge and "What's new" text in `frontend/index.html`, the version line and `apt install`
+  sidebar badge and "What's new" text in `frontend/src/app.jsx` (then `npm run build`), the version line and `apt install`
   examples in `README.md`, the table in `docs/ROADMAP.md` and the `CHANGELOG.md` heading.
   `test_version_strings_match_app_version` checks the first two.
 - **Release**: tag the merged version bump `vX.Y.Z` and publish a GitHub release. The

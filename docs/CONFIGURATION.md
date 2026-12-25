@@ -15,7 +15,8 @@ TeleSaved reads `/opt/telesaved/config.json` by default. On first launch, the br
 | Path | Purpose |
 |------|---------|
 | `/opt/telesaved/` | Application root |
-| `/opt/telesaved/frontend/index.html` | React SPA |
+| `/opt/telesaved/frontend/index.html` | Web page and styles |
+| `/opt/telesaved/frontend/static/app.js` | Compiled React interface |
 | `/opt/telesaved/venv/` | Python virtual environment |
 | `{base_path}/telesaved.db` | SQLite metadata database |
 | `{base_path}/telesaved.log` | Application log |

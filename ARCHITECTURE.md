@@ -157,8 +157,8 @@ graph TD
 | FAISS | faiss-cpu ≥ 1.8 (disk-persisted sidecar since v4.5.9) |
 | Whisper | openai-whisper ≥ 20231117 (invoked as subprocess CLI) |
 | ldap3 | ≥ 2.9 (optional, graceful fallback) |
-| React | 18.3.1 (CDN, SRI-pinned) |
-| Babel Standalone | 8.0.4 (CDN, SRI-pinned) |
+| React | 18.3.1 (production build, bundled into `frontend/static/app.js`) |
+| esbuild | 0.28.2 (build time only) |
 
 ## Structural Seed
 
@@ -167,7 +167,9 @@ Current (single file):
 telesaved-ai/
   app.py                  # 9,465-line monolith — all sections
   frontend/
-    index.html            # React SPA (Babel in-browser transpile)
+    index.html            # page and styles
+    src/app.jsx           # React SPA source
+    static/app.js         # compiled by `npm run build`, committed
   requirements.txt
   ARCHITECTURE.md         # this document
   docs/SCALING.md         # resource requirements, O(n) hotspots, hardware sizing
@@ -209,6 +211,8 @@ telesaved-ai/
       connectivity.py     # limp mode + connectivity routes
   frontend/
     index.html
+    src/app.jsx
+    static/app.js
   requirements.txt
   ARCHITECTURE.md
 ```
@@ -255,5 +259,5 @@ Total after Tier 1: `app.py` shrank from ~11,500 to ~10,400 lines.
   written to `BASE_PATH/faiss_index.bin` + `faiss_keys.json`.
 - **Async job worker + write queue** — Proper async SQLite writes via a queue. Prerequisite
   for Postgres migration. Roadmap item.
-- **Frontend build step** — Replace CDN Babel with a real build (Vite/esbuild). Removes
-  `unsafe-eval` requirement and enables true CSP.
+- **Frontend build step** — [DONE] esbuild compiles `frontend/src/app.jsx` and React into one file, so the
+  browser needs no CDN and no `unsafe-eval`. The build is committed: servers and packaging need no Node.js.

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The web interface no longer needs the internet.** The browser used to download React and a compiler from unpkg.com, then compile the interface at every visit. TeleSaved now serves the interface itself, already compiled. It opens faster, works when the internet is down, and runs no code from another site.
+  - After an upgrade, browsers pick up the new interface at the next visit, without clearing their cache.
+  - The source is now `frontend/src/app.jsx`, and `npm run build` compiles it. The result is committed, so installing or packaging TeleSaved needs no Node.js. CI fails if it doesn't match the source.
+
 ## 5.2.2 — Setup works on a new server
 
 - **Fixed: the setup wizard can now be completed on a new server.** Servers that are already set up aren't affected.

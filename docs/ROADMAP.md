@@ -45,7 +45,7 @@ Completed bundle roadmap:
 Recommended next priorities:
 
 1. ~~SSO/OIDC integration.~~ **Done** (4.5.16, PR #8): OpenID Connect login with Authorization Code + PKCE, documented for Keycloak federating FreeIPA. See [OIDC.md](OIDC.md).
-2. CDN vendoring — bundle React/Babel/ReactDOM into `.deb` static assets (removes CDN dependency).
+2. ~~CDN vendoring.~~ **Done** (after 5.2.2): the interface is compiled ahead of time and served by TeleSaved, with no CDN.
 3. Media Health and Repair Center.
 4. Performance optimization and scaling guidance (resource requirements per library size).
 5. Backup/restore 2.0 — automated schedule + restore procedure.

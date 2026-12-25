@@ -46,6 +46,8 @@ CONFIG_FILE = os.path.join(APP_DIR, "config.json")
 CONFIG_EXAMPLE_FILE = os.path.join(APP_DIR, "config.example.json")
 FRONTEND_DIR = os.path.join(APP_DIR, "frontend")
 INDEX_FILE = os.path.join(FRONTEND_DIR, "index.html")
+# The compiled interface, built from frontend/src by "npm run build".
+APP_JS_FILE = os.path.join(FRONTEND_DIR, "static", "app.js")
 DEFAULT_BASE_PATH = os.environ.get("TELESAVED_BASE_PATH", "/mnt/rda1/.vault/telesaved")
 CONFIG_MISSING = False
 CONFIG_ERROR = ""
@@ -1688,7 +1690,7 @@ def required_permission_for_request(request):
 @web.middleware
 async def auth_middleware(request, handler):
     path = request.path or "/"
-    public_paths = {"/", "/favicon.ico", "/api/health", "/api/setup/status", "/api/setup/validate-telegram", "/api/auth/status", "/api/auth/login", "/api/auth/bootstrap", "/api/auth/oidc/login", "/api/auth/oidc/callback"}
+    public_paths = {"/", "/static/app.js", "/favicon.ico", "/api/health", "/api/setup/status", "/api/setup/validate-telegram", "/api/auth/status", "/api/auth/login", "/api/auth/bootstrap", "/api/auth/oidc/login", "/api/auth/oidc/callback"}
     if path in public_paths:
         return await handler(request)
     if not auth_initialized():
@@ -1853,7 +1855,7 @@ def is_privacy_unlocked(request):
 @web.middleware
 async def privacy_middleware(request, handler):
     path = request.path or "/"
-    if path in {"/", "/favicon.ico", "/api/health", "/api/setup/status"} or path.startswith("/api/privacy") or path.startswith("/api/auth/"):
+    if path in {"/", "/static/app.js", "/favicon.ico", "/api/health", "/api/setup/status"} or path.startswith("/api/privacy") or path.startswith("/api/auth/"):
         return await handler(request)
     if not privacy_is_enabled() or is_privacy_unlocked(request):
         return await handler(request)
@@ -6643,6 +6645,7 @@ def install_check_payload():
         checks.append({"name": name, "ok": bool(ok), "detail": detail})
     add("config.json", os.path.exists(CONFIG_FILE), CONFIG_FILE if os.path.exists(CONFIG_FILE) else "Missing; first-run wizard can create it")
     add("frontend/index.html", os.path.exists(INDEX_FILE), INDEX_FILE)
+    add("frontend/static/app.js", os.path.exists(APP_JS_FILE), APP_JS_FILE)
     add("base path", os.path.isdir(BASE_PATH), BASE_PATH)
     add("base path writable", os.access(BASE_PATH, os.W_OK), BASE_PATH)
     add("ffmpeg", bool(shutil.which("ffmpeg")), shutil.which("ffmpeg") or "not found")
@@ -9591,19 +9594,23 @@ async def serve_thumb(request):
 async def serve_scene_thumb(request):
     return serve_derived_image(request, SCENE_PATH, r"(.+)__scene_\d+\.jpg")
 # ================= FRONTEND =================
+def serve_interface_file(path, content_type):
+    if not os.path.exists(path):
+        name = os.path.relpath(path, APP_DIR).replace(os.sep, "/")
+        return web.Response(status=500, text=f"{name} not found")
+    # no-cache: the browser asks whether its copy is current, so an upgrade shows at the next load.
+    return web.FileResponse(path, headers={"Content-Type": f"{content_type}; charset=utf-8", "Cache-Control": "no-cache"})
 @routes.get("/")
 async def serve_spa_root(request):
-    if not os.path.exists(INDEX_FILE):
-        return web.Response(status=500, text="frontend/index.html not found")
-    return web.FileResponse(INDEX_FILE)
+    return serve_interface_file(INDEX_FILE, "text/html")
+@routes.get("/static/app.js")
+async def serve_app_js(request):
+    return serve_interface_file(APP_JS_FILE, "text/javascript")
 @routes.get("/{tail:.*}")
 async def serve_spa_fallback(request):
-    tail = request.match_info["tail"]
-    if tail.startswith("api/") or tail.startswith("files/") or tail.startswith("previews/") or tail.startswith("thumbs/") or tail.startswith("scenes/"):
+    if request.match_info["tail"].startswith(("api/", "files/", "previews/", "thumbs/", "scenes/", "static/")):
         return web.Response(status=404, text="Not found")
-    if not os.path.exists(INDEX_FILE):
-        return web.Response(status=500, text="frontend/index.html not found")
-    return web.FileResponse(INDEX_FILE)
+    return serve_interface_file(INDEX_FILE, "text/html")
 # ================= TELEGRAM =================
 client = TelegramClient(SESSION_FILE, api_id, api_hash) if TELEGRAM_CONFIGURED else None
 _sources._bind_client(client)

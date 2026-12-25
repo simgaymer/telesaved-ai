@@ -1,5 +1,5 @@
 """Pin the response keys each SPA screen reads, so a backend/frontend rename fails here
-instead of rendering an empty screen. Mirrors the adapters in frontend/index.html."""
+instead of rendering an empty screen. Mirrors the adapters in frontend/src/app.jsx."""
 
 import pytest
 

@@ -28,7 +28,7 @@ PUBLIC_API = {
 
 # Non-API routes: static media (source ACL enforced by each handler) and the SPA shell.
 EXPECTED_NON_API = {
-    ("GET", "/"),
+    ("GET", "/"), ("GET", "/static/app.js"),
     ("GET", "/files/{path:.*}"),
     ("GET", "/frame-preview/{video_key}/{frame_name}"),
     ("GET", "/playback/{path:.*}"),

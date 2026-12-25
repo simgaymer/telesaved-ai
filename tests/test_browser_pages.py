@@ -1,7 +1,8 @@
 """Opens every page of the web interface in a real browser (Epic 7, Story 7.2).
 
 Each page must show its own content without console errors, exceptions or failed requests to
-TeleSaved. Synthetic data only. Uses the installed Chrome through Playwright, in a fresh profile;
+TeleSaved. The browser can reach no other host, so a page that needs the internet fails (Story 7.3).
+Synthetic data only. Uses the installed Chrome through Playwright, in a fresh profile;
 skipped when either is missing, except in CI, where that is a failure.
 """
 
@@ -79,7 +80,8 @@ async def chrome():
 
     async with async_playwright() as p:
         try:
-            browser = await p.chromium.launch(channel="chrome")
+            browser = await p.chromium.launch(channel="chrome", args=[
+                "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"])
         except Error as e:
             if IN_CI:
                 raise
@@ -206,6 +208,17 @@ async def test_a_video_opens_with_all_its_tabs(tab, site, library, make_user):
     await tab.reload()
     await show(tab, "video by address", VIDEO_NAME)
     report(tab)
+
+
+async def test_an_upgrade_shows_at_the_next_visit(tab, site, app_module, monkeypatch, tmp_path):
+    script = tmp_path / "app.js"
+    monkeypatch.setattr(app_module, "APP_JS_FILE", str(script))
+    for version in ("old", "newer"):
+        script.write_text(f"document.title = 'zz {version}'")
+        os.utime(script, (1.6e9, 1.6e9))  # without Cache-Control, browsers reuse old files unasked
+        await tab.goto("about:blank")
+        await tab.goto(site + "/")
+        assert await tab.title() == f"zz {version}"
 
 
 async def test_sign_in_and_out(tab, site, library, make_user):

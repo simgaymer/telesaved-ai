@@ -25,6 +25,22 @@ jobs:
       - name: Run tests
         run: pytest -q
 
+  # The compiled interface is committed so that servers need no Node.js. Fail if it is out of date.
+  interface-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Check the committed build matches the source
+        run: |
+          git diff --exit-code --stat -- frontend/static || {
+            echo "::error::frontend/static/app.js is out of date: run 'npm ci && npm run build' and commit it"; exit 1; }
+
   # Build the real .deb from this checkout so a change that breaks packaging fails the PR, not the
   # next release. Builds only (no install: that needs internet-heavy pip installs of torch etc.).
   deb-build:

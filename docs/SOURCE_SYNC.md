@@ -6,7 +6,10 @@ The repository contains the full application source. Runtime state, credentials,
 
 ```text
 app.py                            backend (aiohttp monolith)
-frontend/index.html               React SPA
+frontend/index.html               page and styles
+frontend/src/app.jsx              React SPA source
+frontend/static/app.js            compiled interface (npm run build)
+package.json, package-lock.json   interface build tools, pinned
 build-telesaved-deb.sh            Debian package builder
 config.example.json               safe example config (no credentials)
 requirements.txt                  Python dependencies
