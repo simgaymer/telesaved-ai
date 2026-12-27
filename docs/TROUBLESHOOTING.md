@@ -146,6 +146,23 @@ If no password works:
 
 Use a local emergency Admin account. If LDAP is misconfigured, local login remains available unless explicitly disabled. The setup wizard created the initial Admin account; use those credentials.
 
+## TeleSaved doesn't start: the accounts can't be read
+
+If the log says `The accounts in …/auth.json can't be read`, the file that holds users and groups is damaged, or the service may not open it. TeleSaved then doesn't start, because without accounts the first visitor could create the administrator.
+
+```bash
+sudo journalctl -u telesaved.service -n 50 | grep "can't be read"
+sudo ls -l /path/to/your/base_path/auth.json
+```
+
+- `Permission denied`: give the file back to the service with `sudo chown telesaved:telesaved` and its path.
+- A line and column: correct the typing mistake there, often a missing or extra comma.
+- `Expecting value: line 1 column 1` usually means the file is empty. Restore a copy from your own [backup](ADMINISTRATION.md#manual-backup-procedure). The metadata backups TeleSaved makes don't contain `auth.json`.
+
+Then run `sudo systemctl restart telesaved`.
+
+Without a copy, you have to create the accounts again. Do this only while nobody else can reach the server: rename `auth.json`, start TeleSaved, and create the administrator at once.
+
 ## Web page doesn't open after changing bind_host
 
 [`bind_host`](CONFIGURATION.md#bind_host) limits the addresses TeleSaved answers on. See what it says on the server:

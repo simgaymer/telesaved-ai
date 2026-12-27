@@ -202,6 +202,9 @@ people's tag decisions, learned models, suggestions and the audit log.
 .TP
 .IR settings.json ", " auth.json ", " feedback.json ", " tag_mappings.json ", " jobs.json
 Settings, users and groups, manual overrides, tag display mappings and the job queue.
+If
+.I auth.json
+exists but can't be read, the service doesn't start and the log says why.
 .TP
 .IR thumbs/ ", " previews/ ", " scenes/ ", " audio/ ", " frames/ ", " telegram_metadata/
 Files derived from each video.

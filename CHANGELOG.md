@@ -31,6 +31,8 @@
     - **Concurrent downloads** (**Administration → System**)
   - What the AI learned was not lost: the models are in the database and stayed in use. But after a restart the Learning page said that no model was trained yet, and the next retrain started again at version 1. The version and date now come back by themselves.
   - Restoring a metadata backup now also applies its **Concurrent downloads** setting at once.
+- **Security fix: a damaged `auth.json` no longer makes TeleSaved forget its accounts.** If the file existed but couldn't be read, TeleSaved started like a new server, so the next visitor could create the administrator account. It now doesn't start, and the log says what is wrong with the file (see `docs/TROUBLESHOOTING.md`).
+  - The setup page no longer replaces a damaged `auth.json` in the folder you choose. It shows the error instead.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 
 ## 5.2.2 — Setup works on a new server

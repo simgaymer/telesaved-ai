@@ -11,6 +11,7 @@ Names are written as `file.test`, without `.py`.
 | Claim | Since | Test |
 | --- | --- | --- |
 | Only the first visitor of a new server can create the first administrator | 4.4.0 | `test_rbac_http.test_bootstrap_creates_admin_and_sets_cookie`, `test_rbac_http.test_no_users_requires_bootstrap` |
+| A damaged `auth.json` never lets a visitor create an administrator, and setup doesn't overwrite it | Next | `test_accounts_file.test_a_damaged_file_is_an_error`, `test_accounts_file.test_the_service_does_not_start_without_its_accounts`, `test_accounts_file.test_setup_does_not_overwrite_damaged_accounts` |
 | Without signing in, nothing but the sign-in and setup pages answers | 4.4.0 | `test_rbac_http.test_unauthenticated_requires_login`, `test_route_coverage.test_public_paths_match_middleware` |
 | Passwords are stored salted and hashed | 4.4.0 | `test_auth_unit.test_hash_password_is_salted_pbkdf2` |
 | Local sign-in works, and refuses wrong passwords and disabled users | 4.5.16 | `test_rbac_http.test_login_ok_sets_cookie`, `test_rbac_http.test_login_wrong_password`, `test_rbac_http.test_login_disabled_user_rejected` |

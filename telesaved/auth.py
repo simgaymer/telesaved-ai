@@ -8,7 +8,7 @@
 #   import telesaved.auth as _auth
 #   _auth._bind({
 #       "AUTH_FILE": ..., "APP_VERSION": ...,
-#       "load_json": ..., "save_json": ..., "now_stamp": ...,
+#       "load_accounts": ..., "save_json": ..., "now_stamp": ...,
 #       "normalize_source_ref": ...,
 #       "ldap_is_enabled": ..., "ldap_status_payload": ...,
 #       "accessible_source_refs_for_user": ...,
@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -93,7 +94,7 @@ def _bind(cfg: dict):
 
     cfg must contain:
         AUTH_FILE, APP_VERSION,
-        load_json, save_json, now_stamp,
+        load_accounts, save_json, now_stamp,
         normalize_source_ref,
         ldap_is_enabled, ldap_status_payload,
         accessible_source_refs_for_user,
@@ -112,9 +113,34 @@ def _bind(cfg: dict):
 
 # ── Auth data load / save ─────────────────────────────────────────────────────
 
+class AccountsFileError(Exception):
+    """auth.json exists but its accounts can't be read."""
+
+
+def read_accounts(path):
+    """The content of auth.json, or None if there is no file yet, as on a new server.
+
+    Never treat a file that can't be read as a new server: its first visitor may create the
+    administrator.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        if isinstance(e, FileNotFoundError) and not os.path.islink(path):
+            return None
+        reason = str(e)
+    else:
+        if isinstance(data, dict) and isinstance(data.get("users"), dict):
+            return data
+        reason = "it has no list of users"
+    raise AccountsFileError(f"The accounts in {path} can't be read: {reason}. Correct the file or restore a copy of "
+                            "it. Don't delete it: without it, the first visitor can create the administrator.")
+
+
 def _load_auth_data() -> dict:
-    data = _cfg["load_json"](_cfg["AUTH_FILE"], _auth_default_data())
-    if not isinstance(data, dict):
+    data = _cfg["load_accounts"](_cfg["AUTH_FILE"])
+    if data is None:
         data = _auth_default_data()
     data.setdefault("version", 1)
     data.setdefault("enabled", True)
