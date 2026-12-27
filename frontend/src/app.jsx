@@ -212,10 +212,24 @@ import { createRoot } from "react-dom/client";
     );
   }
 
+  /* ─────────── SetupCodeField ─────────── */
+  function SetupCodeField({ value, onChange }) {
+    return (
+      <div>
+        <label className="field-label" htmlFor="setup-code">Setup code</label>
+        <input id="setup-code" className="field" type="text" value={value} onChange={e => onChange(e.target.value)} placeholder="ABCDE-FGHJK" autoComplete="off" autoCapitalize="characters" spellCheck={false} />
+        <div style={{fontSize:12,color:"var(--muted)",margin:"6px 0 12px",lineHeight:1.5}}>
+          This proves the server is yours. To see the code, run this on the server:
+          <code style={{display:"block",marginTop:4,userSelect:"all",overflowWrap:"anywhere"}}>{'sudo journalctl -u telesaved | grep "Setup code:" | tail -1'}</code>
+        </div>
+      </div>
+    );
+  }
+
   /* ─────────── SetupWizard ─────────── */
   function SetupWizard({ onComplete }) {
     const [step, setStep] = useState(1);
-    const [form, setForm] = useState({ api_id: "", api_hash: "", phone: "", base_path: "/opt/telesaved/media", admin_user: "", admin_pass: "" });
+    const [form, setForm] = useState({ api_id: "", api_hash: "", phone: "", base_path: "/opt/telesaved/media", admin_user: "", admin_pass: "", setup_code: "" });
     const [err, setErr] = useState("");
     const [loading, setLoading] = useState(false);
     const [hasAccount, setHasAccount] = useState(false); // left by an earlier, unfinished attempt
@@ -247,7 +261,7 @@ import { createRoot } from "react-dom/client";
         const auth = await api("/api/auth/status");
         await api(auth.bootstrap_required ? "/api/auth/bootstrap" : "/api/auth/login", {
           method: "POST",
-          body: JSON.stringify({ username: form.admin_user, password: form.admin_pass }),
+          body: JSON.stringify({ username: form.admin_user, password: form.admin_pass, ...(auth.bootstrap_required && { setup_code: form.setup_code }) }),
         });
         setHasAccount(true);
         const saved = await api("/api/setup/save", {
@@ -337,10 +351,11 @@ import { createRoot } from "react-dom/client";
               <input className="field" type="text" value={form.admin_user} onChange={e => set("admin_user", e.target.value)} placeholder="admin" autoComplete="username" />
               <label className="field-label">Password</label>
               <input className="field" type="password" value={form.admin_pass} onChange={e => set("admin_pass", e.target.value)} autoComplete="new-password" />
+              {!hasAccount && <SetupCodeField value={form.setup_code} onChange={v => set("setup_code", v)} />}
               {err && <div className="form-error">{err}</div>}
               <div style={{display:"flex",gap:8,marginTop:16}}>
                 <button className="btn btn-secondary" onClick={() => setStep(3)}>← Back</button>
-                <button className="btn btn-primary" style={{flex:1}} onClick={finish} disabled={loading || !form.admin_user || !form.admin_pass}>
+                <button className="btn btn-primary" style={{flex:1}} onClick={finish} disabled={loading || !form.admin_user || !form.admin_pass || (!hasAccount && !form.setup_code.trim())}>
                   {loading ? <span className="wizard-spinner" /> : "Complete Setup ✓"}
                 </button>
               </div>
@@ -509,6 +524,7 @@ import { createRoot } from "react-dom/client";
   function LoginPage({ bootstrapRequired, onLogin, oidc }) {
     const [user, setUser] = useState("");
     const [pass, setPass] = useState("");
+    const [setupCode, setSetupCode] = useState("");
     const [err, setErr] = useState(() => takeLoginError());
     const [loading, setLoading] = useState(false);
     const showSso = !bootstrapRequired && oidc && oidc.enabled;
@@ -519,7 +535,7 @@ import { createRoot } from "react-dom/client";
       try {
         const r = await api(bootstrapRequired ? "/api/auth/bootstrap" : "/api/auth/login", {
           method: "POST",
-          body: JSON.stringify({ username: user, password: pass }),
+          body: JSON.stringify({ username: user, password: pass, ...(bootstrapRequired && { setup_code: setupCode }) }),
         });
         if (r && r.ok) onLogin(r.user || user);
         else setErr(r?.error || "Invalid credentials");
@@ -540,8 +556,9 @@ import { createRoot } from "react-dom/client";
             <input className="field" type="text" value={user} onChange={e => setUser(e.target.value)} autoComplete="username" autoFocus />
             <label className="field-label">Password</label>
             <input className="field" type="password" value={pass} onChange={e => setPass(e.target.value)} autoComplete={bootstrapRequired ? "new-password" : "current-password"} />
+            {bootstrapRequired && <SetupCodeField value={setupCode} onChange={setSetupCode} />}
             {err && <div className="form-error" style={{marginTop:8}}>{err}</div>}
-            <button className="btn btn-primary" style={{width:"100%",marginTop:16}} type="submit" disabled={loading || !user || !pass}>
+            <button className="btn btn-primary" style={{width:"100%",marginTop:16}} type="submit" disabled={loading || !user || !pass || (bootstrapRequired && !setupCode.trim())}>
               {loading ? "Signing in…" : bootstrapRequired ? "Create Account & Sign In" : "Sign In"}
             </button>
           </form>

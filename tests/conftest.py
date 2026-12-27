@@ -85,6 +85,9 @@ finally:
     os.path.exists = _real_exists
 
 import telesaved.auth as _auth  # noqa: E402
+from pinned import SETUP_CODE  # noqa: E402
+
+_app.SETUP_CODE = SETUP_CODE
 
 assert _app.BASE_PATH == BASE_DIR, f"app.BASE_PATH escaped the tmp dir: {_app.BASE_PATH}"
 assert _app.client is None, "Telegram client must not be created under test"

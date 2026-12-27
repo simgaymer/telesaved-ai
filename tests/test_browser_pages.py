@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import pytest
 from conftest import build_web_app, remove_served_file
+from pinned import SETUP_CODE
 
 import telesaved.oidc as oidc_mod
 from test_oidc import CLIENT_ID, CLIENT_SECRET, idp  # noqa: F401 (idp is a fixture)
@@ -384,7 +385,16 @@ async def test_first_run_creates_the_admin_account(tab, site):
     await show(tab, "first run", "create your admin account", area=".login-card")
     await tab.locator("input[autocomplete=username]").fill("zzadmin")
     await tab.locator("input[autocomplete=new-password]").fill(PASSWORD)
-    await tab.get_by_role("button", name="Create Account & Sign In").click()
+    create = tab.get_by_role("button", name="Create Account & Sign In")
+    assert await create.is_disabled()
+    await tab.get_by_label("Setup code").fill("WRONG-CODES")
+    await create.click()
+    await show(tab, "first run", "Wrong setup code", area=".login-card")
+    problems = tab.watcher.problems
+    assert problems and all("403" in p for p in problems), problems
+    problems.clear()
+    await tab.get_by_label("Setup code").fill(SETUP_CODE)
+    await create.click()
     await tab.locator(".sidebar").wait_for()
     await tab.watcher.settled()
     report(tab)
@@ -412,6 +422,11 @@ async def test_setup_wizard(tab, site, app_module, monkeypatch, tmp_path):
         await show(tab, "setup wizard", account_heading, area=".wizard-card")
         await tab.locator("input[autocomplete=username]").fill("zzadmin")
         await tab.locator("input[autocomplete=new-password]").fill(PASSWORD)
+        code = tab.get_by_label("Setup code")
+        if account_heading == "Create Admin Account":
+            await code.fill(SETUP_CODE)
+        else:
+            assert await code.count() == 0
         await tab.get_by_role("button", name="Complete Setup").click()
 
     tab.watcher.where = "setup wizard"

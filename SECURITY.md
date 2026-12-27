@@ -18,6 +18,8 @@ Never commit:
 
 ## Authentication
 
+Creating the first administrator needs a setup code that TeleSaved writes only to its log, so a visitor can't claim a server without accounts. Anyone who can read the log can see it, so don't share logs before the first account exists.
+
 Create a strong local Admin password on first run. If LDAP is enabled, keep a local emergency Admin account available.
 
 ### Sign-in limits

@@ -28,7 +28,17 @@ at TCP port
 open
 .BI http:// server :8080/
 in a browser. On first start, a setup page asks for the Telegram API id and
-hash, the data folder and an administrator account. The settings take effect
+hash, the data folder and an administrator account. Creating that account needs
+the setup code, which the service writes to its log at each start while there
+are no accounts:
+.PP
+.RS
+.nf
+sudo journalctl \-u telesaved | grep \(dqSetup code:\(dq | tail \-1
+.fi
+.RE
+.PP
+The settings take effect
 after a restart, which
 .BR telesaved\-telegram\-login (8)
 also does.

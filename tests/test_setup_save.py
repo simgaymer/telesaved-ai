@@ -4,8 +4,9 @@ import json
 import os
 
 import pytest
+from pinned import SETUP_CODE
 
-ADMIN = {"username": "zzadmin", "password": "correct-horse-1"}
+ADMIN = {"username": "zzadmin", "password": "correct-horse-1", "setup_code": SETUP_CODE}
 
 
 @pytest.fixture

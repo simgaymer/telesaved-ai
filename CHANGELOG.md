@@ -33,6 +33,11 @@
   - Restoring a metadata backup now also applies its **Concurrent downloads** setting at once.
 - **Security fix: a damaged `auth.json` no longer makes TeleSaved forget its accounts.** If the file existed but couldn't be read, TeleSaved started like a new server, so the next visitor could create the administrator account. It now doesn't start, and the log says what is wrong with the file (see `docs/TROUBLESHOOTING.md`).
   - The setup page no longer replaces a damaged `auth.json` in the folder you choose. It shows the error instead.
+- **Security: creating the first administrator now needs a code from the server.** Before, the first visitor of a server without accounts could create the administrator. That includes a server that lost sight of its accounts, for example because the data drive wasn't mounted or `config.json` was damaged.
+  - The setup page asks for the code. To see it, run `sudo journalctl -u telesaved | grep "Setup code:" | tail -1` on the server. It changes each time TeleSaved restarts, until the first account exists.
+  - Servers that already have accounts aren't affected.
+  - While there are no accounts, videos and images are closed too. Before, anyone who knew a file's name could open it.
+- **Fixed: the setup wizard's fields are lined up under their labels.** They ran into each other on one line.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 
 ## 5.2.2 — Setup works on a new server

@@ -42,6 +42,7 @@ import telesaved.migration as _migration
 import telesaved.sources as _sources
 import telesaved.signin_limits as _signin_limits
 import telesaved.listen as _listen
+import telesaved.setup_code as _setup_code
 import telesaved.playback as _playback
 # ================= CONFIG =================
 APP_DIR = os.path.dirname(__file__)
@@ -1732,13 +1733,14 @@ async def auth_middleware(request, handler):
     public_paths = INTERFACE_PATHS | {"/favicon.ico", "/api/health", "/api/setup/status", "/api/setup/validate-telegram", "/api/auth/status", "/api/auth/login", "/api/auth/bootstrap", "/api/auth/oidc/login", "/api/auth/oidc/callback"}
     if path in public_paths:
         return await handler(request)
+    closed = path.startswith(("/api/", "/files/", "/playback/", "/thumbs/", "/previews/", "/scenes/", "/frame-preview/"))
     if not auth_initialized():
-        if path.startswith("/api/"):
+        if closed:
             return web.json_response({"ok": False, "bootstrap_required": True, "error": "Create the first Admin account to continue"}, status=401)
         return await handler(request)
     user = auth_current_user(request)
     if not user:
-        if path.startswith("/api/") or path.startswith("/files/") or path.startswith("/playback/") or path.startswith("/thumbs/") or path.startswith("/previews/") or path.startswith("/scenes/") or path.startswith("/frame-preview/"):
+        if closed:
             return web.json_response({"ok": False, "auth_required": True, "error": "Login required"},
             status=401)
         return await handler(request)
@@ -6226,14 +6228,26 @@ routes = web.RouteTableDef()
 @routes.get("/api/auth/status")
 async def api_auth_status(request):
     return web.json_response(auth_status_payload(request))
+# Needed to create the first administrator. New at every start, and only the log shows it.
+SETUP_CODE = _setup_code.new_code()
+def announce_setup_code():
+    if not auth_initialized():
+        logger.info("Setup code: %s (enter it to create the first administrator; it changes when TeleSaved restarts)",
+                    SETUP_CODE)
 @routes.post("/api/auth/bootstrap")
 async def api_auth_bootstrap(request):
-    if auth_initialized():
-        return web.json_response({"ok": False, "error": "Bootstrap is already complete"}, status=409)
     try:
         data = await request.json()
     except Exception:
         data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if auth_initialized():
+        return web.json_response({"ok": False, "error": "Bootstrap is already complete"}, status=409)
+    if not _setup_code.matches(data.get("setup_code"), SETUP_CODE):
+        logger.warning("Refused to create the first administrator: wrong setup code from %s", signin_address(request))
+        return web.json_response({"ok": False, "error": "Wrong setup code. It changes when TeleSaved restarts, "
+                                  "so use the newest one from the server's log."}, status=403)
     try:
         user = create_local_user(
             data.get("username") or "admin",
@@ -9863,6 +9877,7 @@ async def main():
     ensure_directory(THUMB_PATH)
     runner = web.AppRunner(create_web_app())
     await runner.setup()
+    announce_setup_code()
     await LISTENER.start(runner)
     asyncio.create_task(periodic_missing_index_sweep())
     asyncio.create_task(job_worker_loop())

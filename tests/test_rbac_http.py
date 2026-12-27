@@ -5,6 +5,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from pinned import EXPECTED_DEFAULT_GROUP_PERMISSIONS as GROUP_PERMS
+from pinned import SETUP_CODE
 
 COOKIE = "telesaved_auth_token"
 
@@ -155,14 +156,8 @@ async def test_public_paths_open_before_bootstrap(client, path):
     assert resp.status == 200
 
 
-async def test_non_api_paths_not_gated_before_bootstrap(client):
-    # Before any user exists, source ACL is open and /files/ reaches the handler.
-    resp = await client.get("/files/missing.mp4")
-    assert resp.status == 404
-
-
 async def test_bootstrap_creates_admin_and_sets_cookie(client, app_module):
-    resp = await client.post("/api/auth/bootstrap", json={"username": "root", "password": "password123"})
+    resp = await client.post("/api/auth/bootstrap", json={"username": "root", "password": "password123", "setup_code": SETUP_CODE})
     assert resp.status == 200
     body = await resp.json()
     assert body["user"]["groups"] == ["Admin"]
@@ -182,14 +177,14 @@ async def test_bootstrap_creates_admin_and_sets_cookie(client, app_module):
 
 
 async def test_bootstrap_behind_tls_proxy_sets_secure_cookie(client):
-    resp = await client.post("/api/auth/bootstrap", json={"username": "root", "password": "password123"},
+    resp = await client.post("/api/auth/bootstrap", json={"username": "root", "password": "password123", "setup_code": SETUP_CODE},
                              headers={"X-Forwarded-Proto": "https"})
     assert resp.status == 200
     assert _cookie_attrs(_set_cookie_headers(resp)[0]).get("secure") is True
 
 
 async def test_bootstrap_validation_error(client):
-    resp = await client.post("/api/auth/bootstrap", json={"password": "short"})
+    resp = await client.post("/api/auth/bootstrap", json={"password": "short", "setup_code": SETUP_CODE})
     assert resp.status == 400
 
 

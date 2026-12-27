@@ -135,7 +135,7 @@ def read_accounts(path):
             return data
         reason = "it has no list of users"
     raise AccountsFileError(f"The accounts in {path} can't be read: {reason}. Correct the file or restore a copy of "
-                            "it. Don't delete it: without it, the first visitor can create the administrator.")
+                            "it. Don't delete it: it holds every user and group.")
 
 
 def _load_auth_data() -> dict:
