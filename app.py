@@ -983,18 +983,22 @@ def get_display_tags_for_signals(ai_signals):
 # Implementation lives in telesaved/auth.py.
 # _bind() is called here; accessible_source_refs_for_user is patched in after
 # it is defined below (forward reference — see post-LDAP section).
-_auth._bind({
-    "AUTH_FILE":                    AUTH_FILE,
-    "APP_VERSION":                  APP_VERSION,
-    "load_json":                    load_json,
-    "save_json":                    save_json,
-    "now_stamp":                    now_stamp,
-    "normalize_source_ref":         lambda v: normalize_source_ref(v),
-    "ldap_is_enabled":              lambda: ldap_is_enabled(),
-    "ldap_status_payload":          lambda: ldap_status_payload(),
-    "accessible_source_refs_for_user": lambda u: accessible_source_refs_for_user(u),
-    "web":                          web,
-})
+try:
+    _auth._bind({
+        "AUTH_FILE":                    AUTH_FILE,
+        "APP_VERSION":                  APP_VERSION,
+        "load_accounts":                _auth.read_accounts,
+        "save_json":                    save_json,
+        "now_stamp":                    now_stamp,
+        "normalize_source_ref":         lambda v: normalize_source_ref(v),
+        "ldap_is_enabled":              lambda: ldap_is_enabled(),
+        "ldap_status_payload":          lambda: ldap_status_payload(),
+        "accessible_source_refs_for_user": lambda u: accessible_source_refs_for_user(u),
+        "web":                          web,
+    })
+except _auth.AccountsFileError as e:
+    logger.error("TeleSaved can't start. %s", e)
+    raise SystemExit(1)
 # Aliases — point at the same dict/list objects owned by _auth.
 auth_data          = _auth.auth_data
 AUTH_SESSIONS      = _auth.AUTH_SESSIONS
@@ -6753,8 +6757,8 @@ def carry_accounts_to(new_base_path):
     target = os.path.join(new_base_path, os.path.basename(AUTH_FILE))
     if os.path.realpath(target) == os.path.realpath(AUTH_FILE):
         return False
-    existing = load_json(target, {})
-    if isinstance(existing, dict) and existing.get("users"):
+    existing = _auth.read_accounts(target)
+    if existing and existing["users"]:
         return True
     save_json(target, auth_data)
     return False
@@ -6798,6 +6802,8 @@ async def api_setup_save(request):
             pass
         SETUP_SAVED = True
         return web.json_response({"ok": True, "restart_required": True, "existing_accounts": accounts_kept, "message": "Configuration saved. Restart telesaved.service to activate Telegram sync."})
+    except _auth.AccountsFileError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=400)
     except Exception as e:
         logger.exception("First-run setup save failed")
         return web.json_response({"ok": False, "error": str(e)}, status=500)

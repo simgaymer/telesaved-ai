@@ -110,7 +110,7 @@ def app_module():
 
 @pytest.fixture
 def auth_store():
-    """In-memory backing store for auth_mod's load_json/save_json."""
+    """In-memory backing store for auth_mod's load_accounts/save_json."""
     return {}
 
 
@@ -118,9 +118,6 @@ def auth_store():
 def auth_mod(auth_store):
     """telesaved.auth bound in isolation (no app.py helpers, no disk I/O)."""
     from aiohttp import web
-
-    def load_json(path, default):
-        return auth_store.get(path, default)
 
     def save_json(path, data):
         import json
@@ -133,7 +130,7 @@ def auth_mod(auth_store):
     _auth._bind({
         "AUTH_FILE": "memory://auth.json",
         "APP_VERSION": "test",
-        "load_json": load_json,
+        "load_accounts": auth_store.get,
         "save_json": save_json,
         "now_stamp": lambda: "2026-01-01T00:00:00",
         "normalize_source_ref": normalize_source_ref,
