@@ -146,9 +146,21 @@ If no password works:
 
 Use a local emergency Admin account. If LDAP is misconfigured, local login remains available unless explicitly disabled. The setup wizard created the initial Admin account; use those credentials.
 
+## Setup page asks for a setup code
+
+Creating the first administrator needs a code from the server's log:
+
+```bash
+sudo journalctl -u telesaved | grep "Setup code:" | tail -1
+```
+
+The code changes each time TeleSaved restarts, so use the newest one. If the command shows nothing, look in `telesaved.log` in the data folder.
+
+**If the server already had accounts, don't create a new one.** TeleSaved isn't finding its data. Check that the drive with the data folder is mounted and that `base_path` in `/opt/telesaved/config.json` is right and the file has no typing mistakes. Then run `sudo systemctl restart telesaved`.
+
 ## TeleSaved doesn't start: the accounts can't be read
 
-If the log says `The accounts in …/auth.json can't be read`, the file that holds users and groups is damaged, or the service may not open it. TeleSaved then doesn't start, because without accounts the first visitor could create the administrator.
+If the log says `The accounts in …/auth.json can't be read`, the file that holds users and groups is damaged, or the service may not open it. TeleSaved then doesn't start, because without accounts it would look like a new server.
 
 ```bash
 sudo journalctl -u telesaved.service -n 50 | grep "can't be read"
@@ -161,7 +173,7 @@ sudo ls -l /path/to/your/base_path/auth.json
 
 Then run `sudo systemctl restart telesaved`.
 
-Without a copy, you have to create the accounts again. Do this only while nobody else can reach the server: rename `auth.json`, start TeleSaved, and create the administrator at once.
+Without a copy, you have to create the accounts again: rename `auth.json`, start TeleSaved, and create the administrator with the [setup code](#setup-page-asks-for-a-setup-code).
 
 ## Web page doesn't open after changing bind_host
 

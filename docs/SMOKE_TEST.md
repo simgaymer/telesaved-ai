@@ -37,7 +37,7 @@ Use this checklist for every release before merging to `main`. Execute on a clea
 | 2.6 | Enter **valid** credentials, click "Validate & Continue" | Spinner → green/advance → moves to step 3 | |
 | 2.7 | Step 3 renders with vault path field | `/opt/telesaved/media` pre-filled | |
 | 2.8 | Click "Next" | Advances to step 4 | |
-| 2.9 | Enter admin username + password, click "Complete Setup" | Wizard closes, library loads | |
+| 2.9 | Enter admin username, password and the setup code from the log, click "Complete Setup" | Wizard closes, library loads | |
 | 2.10 | Refresh page | Library loads (not wizard) | |
 
 ---

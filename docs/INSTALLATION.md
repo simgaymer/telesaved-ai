@@ -93,7 +93,13 @@ On first launch with no `config.json`, TeleSaved automatically shows the setup w
 1. **Welcome** — legal disclaimer acknowledgement.
 2. **Credentials** — Telegram API ID, API hash, and phone number. Validated live against Telegram before advancing.
 3. **Vault path** — where downloaded media and metadata are stored.
-4. **Admin account** — username and password for the initial Admin user. If an earlier attempt already created the account, sign in with it here.
+4. **Admin account** — username and password for the initial Admin user, and the setup code. The code proves the server is yours. To see it, run this on the server:
+
+   ```bash
+   sudo journalctl -u telesaved | grep "Setup code:" | tail -1
+   ```
+
+   It changes each time TeleSaved restarts. The log file in the data folder, `telesaved.log`, shows it too. If an earlier attempt already created the account, sign in with it here.
 
 The settings take effect after a restart. The wizard's last page shows the command: `sudo telesaved-telegram-login` connects your Telegram account and restarts TeleSaved, and `sudo systemctl restart telesaved` only restarts it. The page then continues by itself.
 

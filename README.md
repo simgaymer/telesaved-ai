@@ -64,7 +64,7 @@ sudo apt install ./dist/telesaved-ai_5.2.2_all.deb
 After installation:
 
 1. Open `http://SERVER_IP:8080/` in a browser.
-2. Complete the 4-step setup wizard: Welcome → Telegram credentials (validated live) → vault path → admin account.
+2. Complete the 4-step setup wizard: Welcome → Telegram credentials (validated live) → vault path → admin account. The last step asks for a setup code from the server's log: `sudo journalctl -u telesaved | grep "Setup code:" | tail -1`.
 3. Run `sudo telesaved-telegram-login` on the server to connect your Telegram account. It also restarts TeleSaved, which applies the settings.
 4. Add a Telegram source under Administration → Sources.
 5. Videos download and are processed automatically.
@@ -81,7 +81,7 @@ sudo ./scripts/install-telesaved-venv.sh
 sudo systemctl start telesaved
 ```
 
-Then open `http://SERVER_IP:8080/` — the setup wizard will guide you through configuration.
+Then open `http://SERVER_IP:8080/` — the setup wizard will guide you through configuration. It asks for a setup code from the server's log: `sudo journalctl -u telesaved | grep "Setup code:" | tail -1`.
 
 ## Configuration
 

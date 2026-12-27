@@ -10,7 +10,8 @@ Names are written as `file.test`, without `.py`.
 
 | Claim | Since | Test |
 | --- | --- | --- |
-| Only the first visitor of a new server can create the first administrator | 4.4.0 | `test_rbac_http.test_bootstrap_creates_admin_and_sets_cookie`, `test_rbac_http.test_no_users_requires_bootstrap` |
+| The first administrator can be created only once, with the code from the server's log | 4.4.0, Next | `test_setup_code.test_no_account_without_the_code`, `test_setup_code.test_the_code_creates_the_account_once`, `test_setup_code.test_no_page_shows_the_code`, `test_setup_code.test_every_start_has_a_new_code` |
+| Without accounts, the API and all media are closed | 4.4.0, Next | `test_rbac_http.test_no_users_requires_bootstrap`, `test_setup_code.test_media_stays_closed_while_there_are_no_accounts` |
 | A damaged `auth.json` never lets a visitor create an administrator, and setup doesn't overwrite it | Next | `test_accounts_file.test_a_damaged_file_is_an_error`, `test_accounts_file.test_the_service_does_not_start_without_its_accounts`, `test_accounts_file.test_setup_does_not_overwrite_damaged_accounts` |
 | Without signing in, nothing but the sign-in and setup pages answers | 4.4.0 | `test_rbac_http.test_unauthenticated_requires_login`, `test_route_coverage.test_public_paths_match_middleware` |
 | Passwords are stored salted and hashed | 4.4.0 | `test_auth_unit.test_hash_password_is_salted_pbkdf2` |
