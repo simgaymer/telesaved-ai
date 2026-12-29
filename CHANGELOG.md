@@ -37,6 +37,9 @@
   - The setup page asks for the code. To see it, run `sudo journalctl -u telesaved | grep "Setup code:" | tail -1` on the server. It changes each time TeleSaved restarts, until the first account exists.
   - Servers that already have accounts aren't affected.
   - While there are no accounts, videos and images are closed too. Before, anyone who knew a file's name could open it.
+- **Security fix: disabled LDAP users can no longer sign in.** If you disabled someone in TeleSaved, their next LDAP sign-in worked anyway and enabled the account again. This affects every version with LDAP sign-in, 4.4.1 and later.
+  - **What to do:** if you use LDAP, check the list of users after upgrading, and disable again anyone who shouldn't have access.
+  - Signing in with another name for the same person, such as an email address, is refused too. Syncing a user from LDAP also leaves a disabled account disabled.
 - **Fixed: the setup wizard's fields are lined up under their labels.** They ran into each other on one line.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 

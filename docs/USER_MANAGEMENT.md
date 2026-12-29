@@ -36,4 +36,6 @@ Sources can be granted to individual users or groups. Backend checks are enforce
 
 LDAP support includes server URI, StartTLS, bind DN/password, user search base/filter, group search base/filter, attribute mapping, default groups, and LDAP group to TeleSaved group mappings.
 
+To keep someone out, disable their TeleSaved account. Don't delete it: while `auto_create_users` is on (the default), a deleted LDAP user gets a new account at the next sign-in. A disabled account stays disabled until an administrator enables it.
+
 Keep one local emergency Admin account enabled even when LDAP is active. If the identity backend becomes unavailable, local login remains accessible.

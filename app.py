@@ -1267,6 +1267,7 @@ def map_identity_groups(lookup_values, settings):
             mapped.append(group_name)
     return mapped or ["Users"]
 def sync_ldap_user(username, user_info, groups):
+    """Create or update an LDAP-backed user. Never re-enables a disabled account."""
     username = normalize_username(username)
     users = auth_data.setdefault("users", {})
     existing = users.get(username)
@@ -1282,7 +1283,7 @@ def sync_ldap_user(username, user_info, groups):
         "display_name": str(user_info.get("display_name") or username).strip()[:120],
         "email": str(user_info.get("email") or "").strip()[:160],
         "groups": [g for g in groups if g in (auth_data.get("groups") or {})] or ["Users"],
-        "disabled": False,
+        "disabled": bool(record.get("disabled", False)),
         "auth_backend": "ldap",
         "ldap_dn": str(user_info.get("dn") or ""),
         "ldap_groups": list(user_info.get("ldap_groups") or []),
@@ -1294,6 +1295,16 @@ def sync_ldap_user(username, user_info, groups):
     auth_data.setdefault("source_access", {}).setdefault("users", {}).setdefault(username, [])
     save_auth_data()
     return sanitized_user(username, record)
+def ldap_account_disabled(username, user_dn):
+    """True when this account, or another one for the same directory entry, is disabled.
+
+    A search filter can accept several names for one person, such as an email address.
+    """
+    users = auth_data.get("users") or {}
+    if (users.get(normalize_username(username)) or {}).get("disabled"):
+        return True
+    return any(user.get("disabled") and str(user.get("ldap_dn") or "").lower() == user_dn.lower()
+               for user in users.values())
 def ldap_authenticate(username, password):
     settings = ldap_settings_current()
     if not ldap_is_enabled(settings):
@@ -1317,6 +1328,9 @@ def ldap_authenticate(username, password):
                     user_conn.unbind()
             except Exception:
                 pass
+        # After the password check, so that a wrong password gets the same answer for every account.
+        if ldap_account_disabled(username, user_dn):
+            raise RuntimeError("This account is disabled in TeleSaved")
         ldap_names, ldap_dns = ldap_group_names_for_user(service, settings, username, user_dn, entry)
         mapped_groups = ldap_map_groups(ldap_names, ldap_dns, settings)
         existing_user = (auth_data.get("users") or {}).get(normalize_username(username))

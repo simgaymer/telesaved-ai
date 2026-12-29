@@ -109,7 +109,8 @@ class FakeLdap3:
 
             def search(self, base, search_filter, **kwargs):
                 log.append(("search", search_filter))
-                self.entries = [Entry()] if search_filter == "(uid=zzldap)" else []
+                found = "(uid=zzldap)" in search_filter or "(mail=zz@example.test)" in search_filter
+                self.entries = [Entry()] if found else []
                 return bool(self.entries)
 
             def unbind(self):
@@ -135,6 +136,7 @@ def ldap(app_module, client, make_user, monkeypatch):
 
     async def sign_in(username, password):
         resp = await client.post("/api/auth/login", json={"username": username, "password": password})
+        client.session.cookie_jar.clear()  # the sign-in cookie would win over headers()
         return resp.status
     directory.sign_in = sign_in
     return directory
@@ -176,6 +178,38 @@ async def test_ldap_does_not_take_over_a_local_account(ldap, make_user, app_modu
     make_user("Admin", username="zzldap", password="zz-Local-pass-2")
     assert await ldap.sign_in("zzldap", PASSWORD) == 401
     assert app_module.auth_data["users"]["zzldap"]["groups"] == ["Admin"]
+
+
+@pytest.mark.parametrize("typed", ["zzldap", "ZZldap", "zz@example.test"])
+async def test_a_disabled_ldap_user_cannot_sign_in(ldap, app_module, typed):
+    # Some servers let people sign in with their email address too.
+    app_module.ldap_settings_current()["user_filter"] = "(|(uid={username})(mail={username}))"
+    assert await ldap.sign_in("zzldap", PASSWORD) == 200
+    users = app_module.auth_data["users"]
+    users["zzldap"].update(disabled=True, groups=["Manager"])
+    before = json.dumps(users, sort_keys=True)
+    assert await ldap.sign_in(typed, PASSWORD) == 401
+    assert json.dumps(users, sort_keys=True) == before  # still disabled, not synced, and no second account
+
+
+async def test_an_ldap_user_can_sign_in_again_once_enabled(ldap, app_module, client, make_user, headers):
+    admin = headers(make_user("Admin", username="zzadmin"))
+    assert await ldap.sign_in("zzldap", PASSWORD) == 200
+    for disabled, status in [(True, 401), (False, 200)]:
+        resp = await client.put("/api/auth/users/zzldap", json={"disabled": disabled}, headers=admin)
+        assert resp.status == 200
+        assert await ldap.sign_in("zzldap", PASSWORD) == status
+
+
+async def test_syncing_a_disabled_ldap_user_keeps_them_disabled(ldap, app_module, client, make_user, headers):
+    assert await ldap.sign_in("zzldap", PASSWORD) == 200
+    user = app_module.auth_data["users"]["zzldap"]
+    user.update(disabled=True, groups=["Manager"])
+    resp = await client.post("/api/auth/ldap/sync-user", json={"username": "zzldap"},
+                             headers=headers(make_user("Admin", username="zzadmin")))
+    assert resp.status == 200 and (await resp.json())["user"]["disabled"] is True
+    assert user["disabled"] is True and user["groups"] == ["Users"]  # the rest is synced
+    assert await ldap.sign_in("zzldap", PASSWORD) == 401
 
 
 async def test_ldap_bind_password_is_never_returned(ldap, client, make_user, headers):
