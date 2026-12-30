@@ -37,6 +37,7 @@ Names are written as `file.test`, without `.py`.
 | A `state` works once, for 10 minutes, in the same browser | 4.5.16 | `test_oidc.test_reused_state_is_refused`, `test_oidc.test_expired_state_is_refused`, `test_oidc.test_callback_without_state_cookie_is_refused` |
 | ID tokens are fully checked | 4.5.16 | `test_oidc.test_bad_id_token_is_refused`, `test_oidc.test_callback_iss_param_mismatch_is_refused` |
 | Single sign-on never takes over a local account | 4.5.16 | `test_oidc.test_local_password_user_is_never_merged`, `test_oidc.test_different_subject_with_same_username_is_refused` |
+| A disabled single sign-on user can't sign in, also with a new username | 4.5.16, Next | `test_oidc.test_disabled_oidc_user_is_refused_and_stays_disabled`, `test_oidc.test_a_disabled_user_with_a_new_username_is_refused`, `test_oidc.test_disabling_one_of_two_accounts_keeps_the_person_out` |
 | The client secret is never returned or logged | 4.5.16 | `test_oidc.test_settings_never_return_client_secret`, `test_oidc.test_callback_logs_never_contain_code_or_secret` |
 | LDAP sign-in checks the user's own password | 4.4.1 | `test_security_claims.test_ldap_sign_in_checks_the_users_own_password`, `test_security_claims.test_ldap_sign_in_is_refused` |
 | A disabled LDAP user can't sign in, and neither signing in nor syncing enables the account again | Next | `test_security_claims.test_a_disabled_ldap_user_cannot_sign_in`, `test_security_claims.test_syncing_a_disabled_ldap_user_keeps_them_disabled` |

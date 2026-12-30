@@ -620,6 +620,36 @@ async def test_disabled_oidc_user_is_refused_and_stays_disabled(sso):
     assert app.auth_data["users"]["alice"]["disabled"] is True
 
 
+async def test_a_disabled_user_with_a_new_username_is_refused(sso):
+    app = sso["app"]
+    await full_login(sso)
+    users = app.auth_data["users"]
+    users["alice"]["disabled"] = True
+    before = json.dumps(users, sort_keys=True)
+    _, resp = await full_login(sso, claims={"preferred_username": "alice2"})
+    assert login_error(resp) == "disabled"
+    assert json.dumps(users, sort_keys=True) == before
+    # Someone else is not affected, also when another provider uses the same subject.
+    _, resp = await full_login(sso, claims={"preferred_username": "bob", "sub": "sub-bob"})
+    assert resp.headers["Location"] == "/"
+    users["alice"]["oidc_issuer"] = "https://old-idp.example.org"
+    _, resp = await full_login(sso, claims={"preferred_username": "alice2"})
+    assert resp.headers["Location"] == "/"
+
+
+async def test_disabling_one_of_two_accounts_keeps_the_person_out(sso):
+    users = sso["app"].auth_data["users"]
+    for name in ("alice", "alice2"):
+        _, resp = await full_login(sso, claims={"preferred_username": name})
+        assert resp.headers["Location"] == "/"
+    users["alice"]["disabled"] = True
+    _, resp = await full_login(sso, claims={"preferred_username": "alice2"})
+    assert login_error(resp) == "disabled"
+    users["alice"]["disabled"] = False
+    _, resp = await full_login(sso, claims={"preferred_username": "alice2"})
+    assert resp.headers["Location"] == "/"
+
+
 async def test_missing_username_claim_is_refused(sso):
     _, resp = await full_login(sso, drop=("preferred_username",))
     assert login_error(resp) == "claims"

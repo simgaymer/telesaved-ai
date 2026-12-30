@@ -1525,7 +1525,7 @@ def sync_oidc_user(username, user_info, groups, settings=None):
     """Create or update an OIDC-backed user. Modeled on sync_ldap_user, with the
     account-linking rules of spec decision 5: bound to issuer + sub; LDAP accounts
     link only with link_ldap_accounts; any other existing account is a conflict.
-    Never re-enables a disabled account."""
+    Never re-enables a disabled account, and gives a disabled person no second one."""
     settings = settings or oidc_settings_current()
     username = normalize_username(username)
     if not username:
@@ -1549,6 +1549,10 @@ def sync_oidc_user(username, user_info, groups, settings=None):
             raise OIDCLoginRefused("conflict", f"A {backend} account already exists with username {username!r}")
         if existing.get("disabled"):
             raise OIDCLoginRefused("disabled", f"Account {username!r} is disabled")
+    # The username can change at the provider; issuer + sub stay the same person.
+    for other, user in users.items():
+        if user.get("disabled") and user.get("oidc_issuer") == issuer and user.get("oidc_sub") == sub:
+            raise OIDCLoginRefused("disabled", f"{username!r} is the same person as the disabled account {other!r}")
     if not existing and not bool(settings.get("auto_create_users", True)):
         raise OIDCLoginRefused("not_provisioned", f"User {username!r} is not provisioned and auto-create is off")
     if existing and existing.get("auth_backend") == "oidc" and not bool(settings.get("sync_groups_on_login", True)):
