@@ -39,6 +39,7 @@ Names are written as `file.test`, without `.py`.
 | Single sign-on never takes over a local account | 4.5.16 | `test_oidc.test_local_password_user_is_never_merged`, `test_oidc.test_different_subject_with_same_username_is_refused` |
 | The client secret is never returned or logged | 4.5.16 | `test_oidc.test_settings_never_return_client_secret`, `test_oidc.test_callback_logs_never_contain_code_or_secret` |
 | LDAP sign-in checks the user's own password | 4.4.1 | `test_security_claims.test_ldap_sign_in_checks_the_users_own_password`, `test_security_claims.test_ldap_sign_in_is_refused` |
+| A disabled LDAP user can't sign in, and neither signing in nor syncing enables the account again | Next | `test_security_claims.test_a_disabled_ldap_user_cannot_sign_in`, `test_security_claims.test_syncing_a_disabled_ldap_user_keeps_them_disabled` |
 | What the user types can't change an LDAP search | 4.4.1 | `test_security_claims.test_ldap_filters_escape_what_the_user_typed` |
 | With StartTLS on, it starts before a password is sent | 4.4.1 | `test_security_claims.test_ldap_starts_tls_before_any_password` |
 | LDAP never takes over a local account | 4.4.1 | `test_security_claims.test_ldap_does_not_take_over_a_local_account` |

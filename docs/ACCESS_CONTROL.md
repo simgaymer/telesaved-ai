@@ -60,6 +60,8 @@ LDAP support includes:
 - LDAP group to TeleSaved group mappings
 - Auto-create/sync LDAP users
 
+To keep someone out, disable their TeleSaved account. Don't delete it: while `auto_create_users` is on (the default), a deleted LDAP user gets a new account at the next sign-in. A disabled account stays disabled until an administrator enables it.
+
 Run the dependency helper when enabling LDAP:
 
 ```bash
