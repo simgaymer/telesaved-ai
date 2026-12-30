@@ -45,6 +45,11 @@
 - **Security fix: a new password now signs that user out everywhere.** Before, changing a password left every open session signed in, including one that someone else had taken over. If you change your own password, only the browser you do it in stays signed in.
   - The user's PIN unlocks on other devices end too.
   - Disabling or deleting a user now ends their sessions at once. Before, an old session could work again after you enabled the account, or created a new one with the same name.
+- **New: change passwords in the web interface.** Before, only administrators could change an existing password, and only through the API.
+  - Everyone with a local account can change their own with **Change password** in the sidebar. It asks for the current password, and wrong ones count towards the sign-in limits.
+  - Administrators can set a new one for a local user with **Set password** under **Administration → Users & Groups**.
+  - Both are written to the audit log, without the password. Neither works while TeleSaved is locked with the PIN.
+  - LDAP and single sign-on users change their password where it is kept. The API now refuses to set one for them; before, it saved a password that never worked.
 - **Fixed: the setup wizard's fields are lined up under their labels.** They ran into each other on one line.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 

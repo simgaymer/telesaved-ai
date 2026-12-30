@@ -213,7 +213,7 @@ async def test_every_page_opens_without_errors(tab, site, library, make_user, ap
     await sign_in(tab, site, make_user)
     nav = tab.locator(".sidebar button.nav-item")
     labels = [text.split("\n")[-1].strip() for text in await nav.all_inner_texts()]
-    assert sorted(labels) == sorted([*PAGES, "Sign Out"]), "the sidebar and PAGES differ: add the new page to PAGES"
+    assert sorted(labels) == sorted([*PAGES, "Change password", "Sign Out"]), "the sidebar and PAGES differ: add the new page to PAGES"
 
     for name, (address, text) in PAGES.items():
         tab.watcher.where = name
@@ -357,6 +357,81 @@ async def test_privacy_pin(tab, site, library, make_user, app_module, monkeypatc
     await tab.clock.fast_forward(2 * 60000)
     await pin.wait_for()
     assert not app_module.PRIVACY_SESSION_TOKENS
+    report(tab)
+
+
+async def test_change_your_own_password(tab, site, library, make_user, app_module):
+    await sign_in(tab, site, make_user)
+    elsewhere, _ = app_module.create_auth_session("zzadmin")
+    tab.watcher.where = "change password"
+    await tab.locator(".sidebar").get_by_text("Change password").click()
+    dialog = tab.get_by_role("dialog", name="Change your password")
+    save = dialog.get_by_role("button", name="Save password")
+    new, again = dialog.get_by_label("New password (at least 8 characters)"), dialog.get_by_label("Repeat the new password")
+    await new.fill("zz-new-pass-1")
+    await again.fill("zz-new-pass-2")
+    assert await save.is_disabled()  # the current password is missing
+    await dialog.get_by_label("Current password").fill("zz-wrong-1")
+    await save.click()
+    await dialog.get_by_text("The two new passwords don't match").wait_for()
+    report(tab)
+
+    await again.fill("zz-new-pass-1")
+    await save.click()
+    await dialog.get_by_text("The current password is wrong").wait_for()
+    problems = tab.watcher.problems
+    assert len(problems) == 2 and all("403" in p for p in problems), problems  # response + console
+    problems.clear()
+    assert elsewhere in app_module.AUTH_SESSIONS
+
+    await dialog.get_by_label("Current password").fill(PASSWORD)
+    await save.click()
+    await tab.get_by_text("Password changed").wait_for()
+    assert await dialog.count() == 0
+    assert elsewhere not in app_module.AUTH_SESSIONS
+    await tab.reload()  # still signed in here
+    await show(tab, "change password", VIDEO_NAME)
+    await tab.get_by_role("button", name="Sign Out").click()
+    await tab.locator("input[autocomplete=username]").fill("zzadmin")
+    await tab.locator("input[autocomplete=current-password]").fill("zz-new-pass-1")
+    await tab.get_by_role("button", name="Sign In").click()
+    await show(tab, "sign in with the new password", VIDEO_NAME)
+    report(tab)
+
+
+async def test_set_a_users_password(tab, site, make_user, app_module):
+    pete = make_user("Users", username="pete")
+    for name, backend in [("zzldap", "ldap"), ("zzsso", "oidc")]:
+        make_user("Users", username=name)
+        app_module.auth_data["users"][name].update(auth_backend=backend, password_hash="", password_salt="")
+    await sign_in(tab, site, make_user)
+    tab.watcher.where = "set password"
+    await tab.goto(site + "/#/admin/users")
+    await show(tab, "set password", "zzsso")
+    # Only the local users, pete and zzadmin; LDAP and single sign-on passwords live elsewhere.
+    buttons = tab.locator(".main").get_by_role("button", name="Set password")
+    assert await buttons.count() == 2
+    await buttons.first.click()
+    dialog = tab.get_by_role("dialog", name="Set a password for pete")
+    assert await dialog.get_by_label("Current password").count() == 0
+    await dialog.get_by_label("New password (at least 8 characters)").fill("zz-new-pass-1")
+    await dialog.get_by_label("Repeat the new password").fill("zz-new-pass-1")
+    await dialog.get_by_role("button", name="Save password").click()
+    await tab.get_by_text("New password set for pete").wait_for()
+    assert await dialog.count() == 0
+    assert pete not in app_module.AUTH_SESSIONS
+    assert app_module.verify_password("zz-new-pass-1", app_module.auth_data["users"]["pete"])
+    report(tab)
+
+
+@pytest.mark.parametrize("backend", ["ldap", "oidc"])
+async def test_no_password_change_for_passwords_kept_elsewhere(tab, site, library, make_user, app_module, backend):
+    token = make_user("Admin", username="zzelse")
+    app_module.auth_data["users"]["zzelse"].update(auth_backend=backend, password_hash="", password_salt="")
+    await tab.context.add_cookies([{"name": "telesaved_auth_token", "value": token, "url": site}])
+    await tab.goto(site + "/")
+    await show(tab, "library", VIDEO_NAME)
+    assert await tab.locator(".sidebar").get_by_text("Change password").count() == 0
     report(tab)
 
 

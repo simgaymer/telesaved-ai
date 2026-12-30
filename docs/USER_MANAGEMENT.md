@@ -12,11 +12,20 @@ TeleSaved supports local users, groups, permissions, source access grants, and L
 
 Additional groups can be created with custom permission sets as needed.
 
+## Changing passwords
+
+- **Your own:** choose **Change password** at the bottom of the sidebar. You need your current password, and wrong ones count towards the sign-in limits.
+- **Another user's:** choose **Administration → Users & Groups → Set password**. This needs `security.manage`. Give them the new password yourself: TeleSaved doesn't send it.
+
+A password needs at least 8 characters. Both changes are written to the audit log, without the password. LDAP and single sign-on users have neither button, because their passwords are kept outside TeleSaved.
+
+For scripts, use `POST /api/auth/password` with `current_password` and `new_password`, or `PUT /api/auth/users/{username}` with `password`.
+
 ## Ending someone's sessions
 
 These sign a user out on every device at once:
 
-- setting a new password for them (your own browser stays signed in when you change your own). The interface has no page for this yet; use `PUT /api/auth/users/{username}` with `password`, which needs `security.manage`
+- setting a new password for them (your own browser stays signed in when you change your own)
 - disabling or deleting their account
 
 LDAP and single sign-on passwords are changed outside TeleSaved, which can't notice it. To end those users' sessions, disable the account and enable it again.

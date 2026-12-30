@@ -6356,6 +6356,40 @@ async def api_auth_logout(request):
     response = make_auth_response({"ok": True}, clear=True)
     end_privacy_session(response, request)
     return response
+def new_password_error(password):
+    """None when the password can be used, else the refusal."""
+    if not isinstance(password, str) or len(password) < 8:
+        return web.json_response({"ok": False, "error": "Password must be at least 8 characters"}, status=400)
+    return None
+def set_local_password(user_id, password, request):
+    """Save the password and sign the user out everywhere, except in the browser that made the request."""
+    user = auth_data["users"][user_id]
+    user["password_salt"], user["password_hash"] = hash_password(password)
+    user["updated_at"] = now_stamp()
+    save_auth_data()
+    end_user_sessions(user_id, request)
+@routes.post("/api/auth/password")
+async def api_auth_own_password(request):
+    """Everyone signed in can change their own password, by entering the current one."""
+    data = await json_object(request)
+    user = auth_current_user(request)
+    if not has_local_password(user):
+        return web.json_response({"ok": False, "error": "Your password isn't managed by TeleSaved. Change it where you sign in."},
+                                 status=403)
+    invalid = new_password_error(data.get("new_password"))
+    if invalid is not None:
+        return invalid
+    user_id, address = user["id"], signin_address(request)
+    refused = signin_wait_response(user_id, address)
+    if refused is not None:
+        return refused
+    if not _auth.check_local_login(str(data.get("current_password") or ""), user):
+        record_signin_failure(user_id, address)
+        return web.json_response({"ok": False, "error": "The current password is wrong"}, status=403)
+    SIGNIN_LIMITER.record_success(user_id, address)
+    set_local_password(user_id, data["new_password"], request)
+    append_audit_log(user_id, "user.password", "Changed their own password")
+    return web.json_response({"ok": True})
 @routes.get("/api/auth/admin")
 async def api_auth_admin_payload(request):
     user = auth_current_user(request)
@@ -6615,6 +6649,12 @@ async def api_auth_user_update(request):
         return web.json_response({"ok": False, "error": "User not found"}, status=404)
     data = await request.json()
     user = users[user_id]
+    if data.get("password"):  # refused before anything changes
+        if user.get("auth_backend", "local") != "local":
+            return web.json_response({"ok": False, "error": "This user's password isn't managed by TeleSaved"}, status=400)
+        invalid = new_password_error(data["password"])
+        if invalid is not None:
+            return invalid
     if "display_name" in data:
         user["display_name"] = str(data.get("display_name") or user_id).strip()[:120]
     if "email" in data:
@@ -6625,18 +6665,14 @@ async def api_auth_user_update(request):
     if "disabled" in data:
         user["disabled"] = bool(data.get("disabled"))
     if data.get("password"):
-        if len(str(data.get("password") or "")) < 8:
-            return web.json_response({"ok": False, "error": "Password must be at least 8 characters"},
-            status=400)
-        salt, digest = hash_password(data.get("password"))
-        user["password_salt"] = salt
-        user["password_hash"] = digest
-    user["updated_at"] = now_stamp()
-    save_auth_data()
-    if data.get("password") or user.get("disabled"):
+        set_local_password(user_id, data["password"], request)
+    else:
+        user["updated_at"] = now_stamp()
+        save_auth_data()
+    if user.get("disabled"):
         end_user_sessions(user_id, request)
     _actor = (auth_current_user(request) or {}).get("username") or "system"
-    append_audit_log(_actor, "user.update", f"Updated user {user_id}")
+    append_audit_log(_actor, "user.update", f"Updated user {user_id}{', new password' if data.get('password') else ''}")
     return web.json_response({"ok": True, "user": sanitized_user(user_id, user)})
 @routes.delete("/api/auth/users/{user_id}")
 async def api_auth_user_delete(request):
@@ -8262,9 +8298,11 @@ async def json_object(request):
     except Exception:
         return {}
     return data if isinstance(data, dict) else {}
+def has_local_password(user):
+    return bool(user and user.get("auth_backend", "local") == "local" and user.get("password_hash")
+                and (auth_data.get("settings") or {}).get("allow_local_login", True))
 def can_clear_pin_lockout(user):
-    return bool(user_has_permission(user, "system.admin") and user.get("auth_backend", "local") == "local"
-                and user.get("password_hash") and (auth_data.get("settings") or {}).get("allow_local_login", True))
+    return has_local_password(user) and user_has_permission(user, "system.admin")
 def privacy_status_payload(request, unlocked=None):
     user = auth_current_user(request) or {}
     return {
