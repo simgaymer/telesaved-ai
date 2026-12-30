@@ -27,7 +27,7 @@ Admin account as emergency access for when the IdP is down.
   `groups_claim` (default `groups`). Groups map to TeleSaved groups like the LDAP backend:
   case-insensitive, and `default_groups` are always added.
 - Users are stored with `auth_backend: "oidc"` and no password. A disabled TeleSaved account
-  stays disabled.
+  stays disabled, and that person is refused under any other username too.
 - **`auto_create_users` is on by default:** every user who can sign in to the Keycloak client gets
   a TeleSaved account with `default_groups` (default `Users`, i.e. library access). Restrict who
   can use the client in Keycloak (e.g. a client role required by an authentication-flow condition,
@@ -43,10 +43,14 @@ SSO accounts are bound to the ID token's issuer and subject (`iss` + `sub`) on f
 | Existing TeleSaved account with that username | Result |
 |---|---|
 | none | created if `auto_create_users` is on, else `not_provisioned` |
+| none, or OIDC with the same issuer and subject, while another account with that issuer and subject is disabled | `disabled` |
 | OIDC, same issuer and subject | signed in, profile and groups updated |
 | OIDC, different issuer or subject | `conflict` (never taken over; changing IdP or realm needs an admin to delete or rename the old account) |
 | LDAP | `conflict`, unless `link_ldap_accounts` is on: then it is converted to OIDC and its LDAP password login is refused from then on |
 | local (with or without password) | `conflict`, always |
+
+If a username changes at the provider, the person gets a new account and the old one stays. Delete
+the old one rather than disabling it, or the person can't sign in.
 
 Failures redirect to `/?login_error=<code>` and the login page shows a message. Codes:
 `state`, `token`, `exchange`, `access_denied` (or another IdP error), `conflict`,

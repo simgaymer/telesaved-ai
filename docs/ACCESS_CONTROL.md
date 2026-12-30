@@ -85,7 +85,7 @@ Configure it in **Administration → Identity** or via `GET/PUT /api/auth/oidc/s
 - `auto_create_users` is on by default: anyone who can sign in to the IdP client gets
   `default_groups`. Restrict the IdP client or turn auto-create off.
 - `public_base_url` is required; it alone defines the redirect URI.
-- Disabled TeleSaved accounts stay disabled; with auto-create off, unknown users are refused.
+- Disabled TeleSaved accounts stay disabled, also if the username changes at the provider; with auto-create off, unknown users are refused.
 - The client secret is write-only (`__KEEP__` keeps it, as with the LDAP bind password).
 
 Setup guide: [docs/OIDC.md](OIDC.md).
