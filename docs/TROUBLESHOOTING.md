@@ -146,6 +146,20 @@ If no password works:
 
 Use a local emergency Admin account. If LDAP is misconfigured, local login remains available unless explicitly disabled. The setup wizard created the initial Admin account; use those credentials.
 
+## LDAP users can't sign in after an upgrade
+
+TeleSaved checks the LDAP server's certificate since the version after 5.2.2. Look for the reason in the log:
+
+```bash
+sudo journalctl -u telesaved | grep "LDAP login failed" | tail -3
+```
+
+- `CERTIFICATE_VERIFY_FAILED`: the certificate comes from an authority this server doesn't trust, or has expired. For your own authority or a self-signed certificate, set `ca_file`.
+- `doesn't match any name`: the address in `server_uri` isn't a name in the certificate.
+- `LDAP CA file not found`: there is no file at the `ca_file` path, or the service can't reach it.
+
+[The LDAP server's certificate](USER_MANAGEMENT.md#the-ldap-servers-certificate) explains the settings. Sign in with a local Admin account to change them.
+
 ## Setup page asks for a setup code
 
 Creating the first administrator needs a code from the server's log:

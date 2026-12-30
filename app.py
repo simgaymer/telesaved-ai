@@ -20,6 +20,7 @@ from logging.handlers import RotatingFileHandler
 from threading import Lock
 from pathlib import Path
 import shlex
+import ssl
 import time
 from urllib.parse import unquote, quote
 from aiohttp import web
@@ -1109,7 +1110,7 @@ def ldap_update_settings(incoming):
     str_fields = {
         "server_uri", "bind_dn", "user_search_base", "user_filter", "username_attribute",
         "display_name_attribute", "email_attribute", "memberof_attribute", "group_search_base",
-        "group_filter", "group_name_attribute"
+        "group_filter", "group_name_attribute", "ca_file"
     }
     for field in bool_fields:
         if field in incoming:
@@ -1170,6 +1171,13 @@ def ldap_cn_from_dn(value):
     if match:
         return match.group(1).replace("\\,", ",").strip()
     return text.strip()
+def ldap_tls(settings):
+    """Certificate rules for ldaps:// and StartTLS. Without them, ldap3 accepts any certificate."""
+    ca_file = str(settings.get("ca_file") or "").strip()
+    if ca_file and not os.path.isfile(ca_file):
+        raise RuntimeError(f"LDAP CA file not found: {ca_file}")
+    # Without a CA file, the certificate authorities that the operating system trusts.
+    return ldap3.Tls(validate=ssl.CERT_REQUIRED, ca_certs_file=ca_file or None)
 def ldap_connection(settings, user=None, password=None):
     if ldap3 is None:
         raise RuntimeError(f"ldap3 is not installed: {LDAP3_IMPORT_ERROR}")
@@ -1177,12 +1185,11 @@ def ldap_connection(settings, user=None, password=None):
     if not server_uri:
         raise RuntimeError("LDAP server URI is required")
     timeout = max(2, min(60, int(settings.get("timeout_seconds") or 8)))
-    server = ldap3.Server(server_uri, get_info=ldap3.NONE, connect_timeout=timeout)
+    server = ldap3.Server(server_uri, get_info=ldap3.NONE, connect_timeout=timeout, tls=ldap_tls(settings))
     conn = ldap3.Connection(server, user=user or None, password=password or None, auto_bind=False,
     receive_timeout=timeout)
     if settings.get("start_tls"):
-        if not conn.open():
-            raise RuntimeError(f"LDAP connection failed: {conn.result}")
+        conn.open()  # returns nothing; raises when it can't connect
         if not conn.start_tls():
             raise RuntimeError(f"LDAP StartTLS failed: {conn.result}")
     if not conn.bind():

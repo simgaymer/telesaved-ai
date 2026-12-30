@@ -45,6 +45,7 @@ Names are written as `file.test`, without `.py`.
 | A disabled LDAP user can't sign in, and neither signing in nor syncing enables the account again | Next | `test_security_claims.test_a_disabled_ldap_user_cannot_sign_in`, `test_security_claims.test_syncing_a_disabled_ldap_user_keeps_them_disabled` |
 | What the user types can't change an LDAP search | 4.4.1 | `test_security_claims.test_ldap_filters_escape_what_the_user_typed` |
 | With StartTLS on, it starts before a password is sent | 4.4.1 | `test_security_claims.test_ldap_starts_tls_before_any_password` |
+| Over `ldaps://` and StartTLS, no password is sent to an LDAP server whose certificate isn't trusted or has another name | Next | `test_ldap_tls.test_a_server_with_the_wrong_certificate_gets_no_password`, `test_ldap_tls.test_a_missing_ca_file_is_an_error` |
 | LDAP never takes over a local account | 4.4.1 | `test_security_claims.test_ldap_does_not_take_over_a_local_account` |
 | The LDAP bind password is never returned | 4.4.1 | `test_security_claims.test_ldap_bind_password_is_never_returned` |
 

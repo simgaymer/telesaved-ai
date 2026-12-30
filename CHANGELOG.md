@@ -45,6 +45,11 @@
 - **Security fix: a new password now signs that user out everywhere.** Before, changing a password left every open session signed in, including one that someone else had taken over. If you change your own password, only the browser you do it in stays signed in.
   - The user's PIN unlocks on other devices end too.
   - Disabling or deleting a user now ends their sessions at once. Before, an old session could work again after you enabled the account, or created a new one with the same name.
+- **Security fix: TeleSaved now checks the LDAP server's certificate.** With an `ldaps://` address, the connection was encrypted, but TeleSaved accepted any certificate. Someone on the network between the two servers could pose as the LDAP server and read passwords. This affects every version with LDAP sign-in, 4.4.1 and later.
+  - **What to do:** if your LDAP server's certificate comes from your own certificate authority, or is self-signed, set `ca_file` in the LDAP settings (see `docs/USER_MANAGEMENT.md`). Until you do, LDAP users can't sign in. Local accounts still can.
+  - The server address must be a name that is in the certificate, not an IP address.
+  - An `ldap://` address without StartTLS is still not encrypted at all.
+- **Fixed: LDAP with StartTLS never connected.** Every sign-in failed with `LDAP connection failed: None`, before any password was sent. It works now, with the same certificate check.
 - **Fixed: the setup wizard's fields are lined up under their labels.** They ran into each other on one line.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 

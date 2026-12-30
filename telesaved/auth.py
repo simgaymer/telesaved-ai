@@ -174,6 +174,7 @@ def ldap_default_settings():
         "enabled": False,
         "server_uri": "ldap://localhost:389",
         "start_tls": False,
+        "ca_file": "",
         "bind_dn": "",
         "bind_password": "",
         "user_search_base": "",
