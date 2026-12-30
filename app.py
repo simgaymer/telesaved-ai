@@ -1915,6 +1915,12 @@ def set_privacy_cookie(response, request, token):
 def end_privacy_session(response, request):
     PRIVACY_SESSION_TOKENS.pop(privacy_token_from_request(request), None)
     response.del_cookie(PRIVACY_COOKIE, path="/")
+def end_user_sessions(user_id, request):
+    """Sign this user out everywhere, except in the browser that made the request."""
+    for sessions, keep in ((AUTH_SESSIONS, auth_token_from_request(request)),
+                           (PRIVACY_SESSION_TOKENS, privacy_token_from_request(request))):
+        for token in [t for t, session in sessions.items() if session["user_id"] == user_id and t != keep]:
+            sessions.pop(token, None)
 # What works while locked: the screens to sign in, unlock and sign out. Not the rest of /api/auth/,
 # where an administrator's session could set a new password and use it to clear PIN lockouts.
 PRIVACY_OPEN_PATHS = INTERFACE_PATHS | {
@@ -6627,6 +6633,8 @@ async def api_auth_user_update(request):
         user["password_hash"] = digest
     user["updated_at"] = now_stamp()
     save_auth_data()
+    if data.get("password") or user.get("disabled"):
+        end_user_sessions(user_id, request)
     _actor = (auth_current_user(request) or {}).get("username") or "system"
     append_audit_log(_actor, "user.update", f"Updated user {user_id}")
     return web.json_response({"ok": True, "user": sanitized_user(user_id, user)})
@@ -6646,6 +6654,7 @@ async def api_auth_user_delete(request):
     users.pop(user_id, None)
     (auth_data.setdefault("source_access", {}).setdefault("users", {})).pop(user_id, None)
     save_auth_data()
+    end_user_sessions(user_id, request)  # or they would work again for a new account with this name
     _actor = (auth_current_user(request) or {}).get("username") or "system"
     append_audit_log(_actor, "user.delete", f"Deleted user {user_id}")
     return web.json_response({"ok": True, "deleted": user_id})

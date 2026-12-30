@@ -21,6 +21,8 @@ Names are written as `file.test`, without `.py`.
 | Scripts can't read the sign-in cookie | 4.5.7 | `test_auth_unit.test_make_auth_response_cookie_flags` |
 | Tokens in an address are not accepted | 4.5.7 | `test_security_claims.test_the_unlock_token_is_not_accepted_in_an_address`, `test_security_claims.test_the_sign_in_token_is_not_accepted_in_an_address` |
 | Expired sessions are refused, and their number stays bounded | 4.5.9 | `test_auth_unit.test_expired_session_rejected_and_dropped`, `test_auth_unit.test_session_eviction_cap` |
+| A new password signs that user out everywhere else, and ends their PIN unlocks there | Next | `test_rbac_http.test_a_new_password_signs_the_user_out_everywhere`, `test_rbac_http.test_your_own_new_password_keeps_only_this_session`, `test_privacy_pin.test_a_new_password_ends_the_users_other_unlocks` |
+| Sessions of a disabled or deleted user end, and don't come back with the account | Next | `test_rbac_http.test_disabled_user_session_dropped`, `test_rbac_http.test_old_sessions_do_not_come_back_with_the_account` |
 | Expired PIN unlocks are cleaned up | 4.5.9 | `test_security_claims.test_expired_unlocks_are_dropped` |
 | 10 failures for one username from one address block only that pair | 4.5.7, Next | `test_signin_limits.test_limits_are_the_documented_ones`, `test_signin_limits.test_user_is_blocked_from_one_address` |
 | 50 failures from one address block password sign-ins from it | Next | `test_signin_limits.test_address_is_blocked_after_failing_across_usernames` |

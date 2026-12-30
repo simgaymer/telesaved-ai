@@ -382,6 +382,46 @@ async def test_disabled_user_session_dropped(client, make_user, headers, app_mod
     assert token not in app_module.AUTH_SESSIONS
 
 
+async def test_a_new_password_signs_the_user_out_everywhere(client, make_user, headers, app_module):
+    admin, pete = make_user("Admin", username="zzboss"), make_user("Users", username="pete")
+    pete2, _ = app_module.create_auth_session("pete")
+
+    async def update(**changes):
+        resp = await client.put("/api/auth/users/pete", headers=headers(admin), json=changes)
+        return resp.status
+    for changes, status in [({"display_name": "Pete"}, 200), ({"password": "short"}, 400)]:
+        assert await update(**changes) == status
+        assert {pete, pete2} <= set(app_module.AUTH_SESSIONS)  # nothing ended
+    assert await update(password="zz-new-pass-1") == 200
+    for token in (pete, pete2):
+        assert (await client.get("/api/library", headers=headers(token))).status == 401
+    assert (await client.get("/api/library", headers=headers(admin))).status == 200
+
+
+async def test_your_own_new_password_keeps_only_this_session(client, make_user, headers, app_module):
+    here = make_user("Admin", username="zzboss")
+    elsewhere, _ = app_module.create_auth_session("zzboss")
+    resp = await client.put("/api/auth/users/zzboss", headers=headers(here), json={"password": "zz-new-pass-1"})
+    assert resp.status == 200
+    assert (await client.get("/api/library", headers=headers(here))).status == 200
+    assert (await client.get("/api/library", headers=headers(elsewhere))).status == 401
+
+
+async def test_old_sessions_do_not_come_back_with_the_account(client, make_user, headers):
+    admin = headers(make_user("Admin", username="zzboss"))
+    old = headers(make_user("Users", username="pete"))
+    for disabled in (True, False):
+        resp = await client.put("/api/auth/users/pete", headers=admin, json={"disabled": disabled})
+        assert resp.status == 200
+    assert (await client.get("/api/library", headers=old)).status == 401
+
+    old = headers(make_user("Users", username="mary"))
+    assert (await client.delete("/api/auth/users/mary", headers=admin)).status == 200
+    new = headers(make_user("Users", username="mary"))
+    assert (await client.get("/api/library", headers=old)).status == 401
+    assert (await client.get("/api/library", headers=new)).status == 200
+
+
 # ── Permission lists through the group routes ─────────────────────────────────
 
 @pytest.mark.parametrize("permissions", [[], ["bogus", "nope"]])

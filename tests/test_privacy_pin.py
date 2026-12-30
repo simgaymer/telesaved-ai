@@ -184,6 +184,18 @@ async def test_an_unlock_belongs_to_one_user_and_ends_at_sign_out(locked, make_u
     assert "max-age=0" in _set_cookie_headers(resp)[0].lower()
 
 
+async def test_a_new_password_ends_the_users_other_unlocks(locked, make_user, app_module):
+    kim, boss = make_user("Users", username="zzkim"), make_user("Admin", username="zzboss")
+    elsewhere, _ = app_module.create_auth_session("zzboss")
+    _, kims = await unlock(locked, kim)
+    _, here = await unlock(locked, boss)
+    _, there = await unlock(locked, elsewhere)
+    for name, left in [("zzboss", {kims, here}), ("zzkim", {here})]:
+        resp = await locked("PUT", f"/api/auth/users/{name}", boss, here, password="zz-new-pass-1")
+        assert resp.status == 200
+        assert set(app_module.PRIVACY_SESSION_TOKENS) == left
+
+
 async def test_an_unlock_expires_without_requests(locked, make_user, app_module):
     session = make_user("Users")
     _, token = await unlock(locked, session)
