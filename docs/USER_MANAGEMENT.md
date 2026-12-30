@@ -12,6 +12,15 @@ TeleSaved supports local users, groups, permissions, source access grants, and L
 
 Additional groups can be created with custom permission sets as needed.
 
+## Ending someone's sessions
+
+These sign a user out on every device at once:
+
+- setting a new password for them (your own browser stays signed in when you change your own). The interface has no page for this yet; use `PUT /api/auth/users/{username}` with `password`, which needs `security.manage`
+- disabling or deleting their account
+
+LDAP and single sign-on passwords are changed outside TeleSaved, which can't notice it. To end those users' sessions, disable the account and enable it again.
+
 ## `tags.manage` permission
 
 Admin and Manager groups have `tags.manage` by default. This grants:

@@ -42,6 +42,9 @@
   - Signing in with another name for the same person, such as an email address, is refused too. Syncing a user from LDAP also leaves a disabled account disabled.
 - **Security fix: disabled single sign-on users can no longer get back in with a new username.** If someone's username changed at the identity provider, TeleSaved created a new, enabled account for them, even when you had disabled the old one. This affects 4.5.16 and later.
   - **What to do:** if you use single sign-on, check the list of users after upgrading. If a person has two accounts and either one is disabled, they can no longer sign in. To let them in, delete the account they no longer use.
+- **Security fix: a new password now signs that user out everywhere.** Before, changing a password left every open session signed in, including one that someone else had taken over. If you change your own password, only the browser you do it in stays signed in.
+  - The user's PIN unlocks on other devices end too.
+  - Disabling or deleting a user now ends their sessions at once. Before, an old session could work again after you enabled the account, or created a new one with the same name.
 - **Fixed: the setup wizard's fields are lined up under their labels.** They ran into each other on one line.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 
