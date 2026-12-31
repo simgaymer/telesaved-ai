@@ -74,6 +74,53 @@ async def test_a_folder_that_cannot_be_created_saves_nothing(client, new_server)
     assert (await (await client.get("/api/health")).json())["setup_required"] is True
 
 
+SETUP_CALLS = [("GET", "/api/setup/status"), ("POST", "/api/setup/validate-telegram")]
+
+
+@pytest.fixture
+def telegram(app_module, monkeypatch):
+    """Stands in for Telegram; lists the API IDs it was asked about."""
+    asked = []
+
+    class Client:
+        def __init__(self, session, api_id, api_hash):
+            asked.append(api_id)
+
+        async def connect(self):
+            pass
+
+        async def is_user_authorized(self):
+            return False
+
+        def is_connected(self):
+            return False
+    monkeypatch.setattr(app_module, "TelegramClient", Client)
+    return asked
+
+
+async def test_the_setup_page_works_before_the_first_account(client, new_server, app_module, telegram):
+    status = await client.get("/api/setup/status")
+    assert status.status == 200 and (await status.json())["base_path"] == app_module.BASE_PATH
+    resp = await client.post("/api/setup/validate-telegram", json=settings("zz"))
+    assert resp.status == 200 and telegram == [1]
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["finished", "unfinished"])
+@pytest.mark.parametrize("method,path", [*SETUP_CALLS, ("GET", "/api/install/checks")])
+async def test_with_an_account_only_an_admin_uses_the_setup_calls(client, new_server, app_module, make_user, headers,
+                                                                  telegram, monkeypatch, method, path, finished):
+    """Also while setup is unfinished: the page then asks to sign in first."""
+    monkeypatch.setattr(app_module, "CONFIG_MISSING", not finished)
+    admin, manager, viewer = (make_user(group) for group in ("Admin", "Manager", "Users"))
+    for who, status in [({}, 401), (headers("zz-no-session"), 401), (headers(viewer), 403), (headers(manager), 403)]:
+        resp = await client.request(method, path, json=settings("zz"), headers=who)
+        text = await resp.text()
+        assert resp.status == status
+        assert json.dumps(app_module.BASE_PATH)[1:-1] not in text and "config.json" not in text
+    assert telegram == []
+    assert (await client.request(method, path, json=settings("zz"), headers=headers(admin))).status == 200
+
+
 def test_first_start_falls_back_when_the_default_folder_is_unusable(app_module, tmp_path):
     usable = str(tmp_path / "new")
     assert app_module.first_run_base_path(usable) == usable and os.path.isdir(usable)

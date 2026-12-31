@@ -511,6 +511,14 @@ async def test_setup_wizard(tab, site, app_module, monkeypatch, tmp_path):
     assert len(problems) == 2 and "HTTP 400: POST /api/setup/save" in " ".join(problems), problems
     problems.clear()
 
+    # Someone who isn't signed in, such as after a restart, has to sign in before the wizard goes on.
+    await tab.context.clear_cookies()
+    await tab.goto(site + "/")
+    await show(tab, "setup wizard", "Sign In", area=".login-card")
+    assert await tab.locator(".wizard-card").count() == 0
+    await tab.locator("input[autocomplete=username]").fill("zzadmin")
+    await tab.locator("input[autocomplete=current-password]").fill(PASSWORD)
+    await tab.get_by_role("button", name="Sign In").click()
     await fill_in(tmp_path / "data", "Sign In as Admin")
     await show(tab, "setup wizard", "Settings saved", area=".wizard-card")
     assert (tmp_path / "config.json").exists() and (tmp_path / "data" / "auth.json").exists()

@@ -21,7 +21,8 @@ from aiohttp.test_utils import make_mocked_request
 
 # Middleware lets these through without any login (app.py auth_middleware).
 PUBLIC_API = {
-    "/api/health", "/api/setup/status", "/api/setup/validate-telegram",
+    "/api/health",
+    "/api/setup/status", "/api/setup/validate-telegram",  # until the first account exists: test_setup_save.py
     "/api/auth/status", "/api/auth/login", "/api/auth/bootstrap",
     "/api/auth/oidc/login", "/api/auth/oidc/callback",
 }
@@ -151,7 +152,7 @@ EXPECTED = {
     # import
     ('POST', '/api/import/library'): 'system.admin',
     # install
-    ('GET', '/api/install/checks'): 'library.view',
+    ('GET', '/api/install/checks'): 'system.admin',
     # item
     ('DELETE', '/api/item/{path:.*}'): 'content.delete',
     ('GET', '/api/item/{path:.*}'): 'library.view',
@@ -208,8 +209,8 @@ EXPECTED = {
     ('POST', '/api/rules/{rule_id}/run'): 'content.manage',
     # setup
     ('POST', '/api/setup/save'): 'system.admin',
-    ('GET', '/api/setup/status'): 'library.view',
-    ('POST', '/api/setup/validate-telegram'): 'library.view',
+    ('GET', '/api/setup/status'): 'system.admin',
+    ('POST', '/api/setup/validate-telegram'): 'system.admin',
     # sources
     ('GET', '/api/sources'): 'sources.manage',
     ('POST', '/api/sources'): 'sources.manage',

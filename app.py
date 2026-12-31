@@ -1704,7 +1704,7 @@ def required_permission_for_request(request):
     method = request.method.upper()
     if path.startswith("/api/auth/"):
         return None
-    if path == "/api/setup/save":
+    if path.startswith("/api/setup/") or path == "/api/install/checks":
         return "system.admin"
     if path.startswith("/api/admin"):
         return "system.admin"
@@ -1755,7 +1755,9 @@ def required_permission_for_request(request):
 @web.middleware
 async def auth_middleware(request, handler):
     path = request.path or "/"
-    public_paths = INTERFACE_PATHS | {"/favicon.ico", "/api/health", "/api/setup/status", "/api/setup/validate-telegram", "/api/auth/status", "/api/auth/login", "/api/auth/bootstrap", "/api/auth/oidc/login", "/api/auth/oidc/callback"}
+    public_paths = INTERFACE_PATHS | {"/favicon.ico", "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/bootstrap", "/api/auth/oidc/login", "/api/auth/oidc/callback"}
+    if not auth_initialized():  # the setup page, until the first account exists
+        public_paths |= {"/api/setup/status", "/api/setup/validate-telegram"}
     if path in public_paths:
         return await handler(request)
     closed = path.startswith(("/api/", "/files/", "/playback/", "/thumbs/", "/previews/", "/scenes/", "/frame-preview/"))
@@ -6895,8 +6897,7 @@ async def api_setup_save(request):
 async def api_setup_validate_telegram(request):
     """Live-validate Telegram API credentials without writing any files.
     Used by the setup wizard step 2 to gate advancement on confirmed-working credentials.
-    This route is intentionally public (no auth required) — it is only reachable before
-    config.json exists and the service has Telegram configured.
+    Open to everyone until the first account exists, then only to administrators (auth_middleware).
     """
     try:
         data = await request.json()
