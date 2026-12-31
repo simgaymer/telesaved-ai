@@ -53,6 +53,7 @@ LDAP support includes:
 
 - Server URI
 - StartTLS
+- Checking the server's certificate, also from a private certificate authority (see [User Management](USER_MANAGEMENT.md#the-ldap-servers-certificate))
 - Bind DN and password
 - User search base and filter
 - Username, display name, and email attributes

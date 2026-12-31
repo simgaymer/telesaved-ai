@@ -95,8 +95,7 @@ class FakeLdap3:
                 self.user, self.password, self.entries = user, password, []
 
             def open(self):
-                log.append("open")
-                return True
+                log.append("open")  # returns nothing, like the real one
 
             def start_tls(self):
                 log.append("start_tls")
@@ -120,6 +119,9 @@ class FakeLdap3:
 
     def Server(self, uri, **kwargs):
         return uri
+
+    def Tls(self, **kwargs):
+        return kwargs  # test_ldap_tls.py checks these with the real ldap3
 
 
 @pytest.fixture
