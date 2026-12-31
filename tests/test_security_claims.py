@@ -240,6 +240,8 @@ async def test_admin_actions_are_in_the_audit_log(client, make_user, headers, ap
         ("POST", "/api/auth/groups", {"name": "Zzgroup"}, "group.create"),
         ("PUT", "/api/auth/groups/Zzgroup", {"description": "zz"}, "group.update"),
         ("DELETE", "/api/auth/groups/Zzgroup", None, "group.delete"),
+        ("PUT", "/api/auth/ldap/settings", {"bind_dn": "cn=zz", "bind_password": PASSWORD}, "ldap.settings"),
+        ("PUT", "/api/auth/oidc/settings", {"client_id": "zz", "client_secret": PASSWORD}, "oidc.settings"),
         ("POST", "/api/admin/system", {"auto_refresh": "10", "download_directory": folder}, "system.settings"),
         ("POST", "/api/admin/scoring", {"weights": {}}, "scoring.update"),
         ("POST", "/api/admin/scoring/reset", None, "scoring.reset"),

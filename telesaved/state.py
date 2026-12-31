@@ -24,6 +24,8 @@ import json
 import logging
 import os
 import sqlite3
+from collections import Counter
+from contextlib import closing
 from threading import Lock
 
 logger = logging.getLogger("telesaved")
@@ -59,6 +61,17 @@ def _column_exists(conn, table, column):
     """Return True if `column` exists on `table` in the connected SQLite db."""
     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     return any(r["name"] == column for r in rows)
+
+
+AUDIT_LOG_TABLE = """
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor      TEXT NOT NULL,
+        action     TEXT NOT NULL,
+        detail     TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+"""
 
 
 def init_sqlite_db():
@@ -164,17 +177,7 @@ def init_sqlite_db():
                 """
             )
             # audit_log — immutable record of significant admin actions
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS audit_log (
-                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                    actor      TEXT NOT NULL,
-                    action     TEXT NOT NULL,
-                    detail     TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
+            conn.execute(AUDIT_LOG_TABLE)
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at)"
             )
@@ -881,6 +884,37 @@ def get_audit_log(limit=200):
     except Exception:
         logger.warning("audit_log read failed", exc_info=True)
         return []
+
+
+def copy_database(path):
+    """Write a complete copy of the database to `path`. Copying the file itself would miss the newest
+    changes: SQLite keeps those in telesaved.db-wal until it has enough of them."""
+    with sqlite_lock, closing(sqlite_connect()) as current, closing(sqlite3.connect(path)) as copy:
+        current.backup(copy)
+        copy.execute("PRAGMA journal_mode=DELETE")
+
+
+def replace_database(path):
+    """Put the database at `path` in place of the current one, but keep the audit log.
+
+    The log then holds the entries of both, each once. `path` is changed first, so a file that isn't
+    a usable database raises before anything happens to the current one. SQLite's own copy is safe
+    while other connections are open; replacing the file isn't.
+    """
+    def entries(conn):
+        return [tuple(row) for row in conn.execute("SELECT created_at, actor, action, detail FROM audit_log ORDER BY id")]
+
+    with sqlite_lock, closing(sqlite3.connect(path)) as new, closing(sqlite_connect()) as current:
+        new.execute("PRAGMA journal_mode=DELETE")
+        new.execute(AUDIT_LOG_TABLE)
+        log = entries(current)
+        only_in_new = list((Counter(entries(new)) - Counter(log)).elements())
+        if only_in_new:
+            log = sorted(only_in_new + log, key=lambda entry: entry[0])
+        new.execute("DELETE FROM audit_log")
+        new.executemany("INSERT INTO audit_log (created_at, actor, action, detail) VALUES (?, ?, ?, ?)", log)
+        new.commit()
+        new.backup(current)
 
 
 # ── Startup / restore ─────────────────────────────────────────────────────────

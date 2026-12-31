@@ -58,6 +58,12 @@
   - The server address must be a name that is in the certificate, not an IP address.
   - An `ldap://` address without StartTLS is still not encrypted at all.
 - **Fixed: LDAP with StartTLS never connected.** Every sign-in failed with `LDAP connection failed: None`, before any password was sent. It works now, with the same certificate check.
+- **Fixed: metadata backups could miss the most recent changes.** SQLite first writes changes to a second file, `telesaved.db-wal`, and the backup left that file out. The copies made right before a restore had the same gap. This affects every version up to 5.2.2.
+  - **What to do:** make a new backup after upgrading. Keep the older ones, but they may lack the last changes made before them.
+  - If you copy the files yourself, use the new commands in `docs/ADMINISTRATION.md`. They include the second file.
+- **Security fix: restoring a backup no longer removes entries from the audit log.** The log went back to the time of the backup, so a restore could hide what was done since then. Now the entries of both are kept, and the entry about the restore names the backup.
+  - Fixed as well: a backup with a damaged database replaced the working one before the error was noticed. Now nothing changes.
+- **Changes to the sign-in settings are now in the audit log.** It names the LDAP and single sign-on settings that changed, without passwords or secrets. Syncing a user from LDAP is logged too.
 - **Fixed: the setup wizard's fields are lined up under their labels.** They ran into each other on one line.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 

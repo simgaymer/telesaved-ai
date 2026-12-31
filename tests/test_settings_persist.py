@@ -9,7 +9,6 @@ import os
 import shutil
 import subprocess
 import sys
-import zipfile
 from urllib.parse import quote
 
 import pytest
@@ -183,14 +182,7 @@ async def test_restoring_a_backup_brings_the_settings_back(app_module, send, res
     await send(prompts_url, {"prompts": ["from the backup"]})
     await send("/api/admin/tag-studio/learning/settings", {"bulk_weight": 0.52})
     made = await send("/api/admin/backups", {})
-    # Leave out the database: Windows can't replace telesaved.db while anything has it open.
-    filename = "synthetic-settings.zip"
-    made_path = os.path.join(app_module.BACKUP_PATH, (made.get("backup") or made)["filename"])
-    with zipfile.ZipFile(made_path) as src, \
-            zipfile.ZipFile(os.path.join(app_module.BACKUP_PATH, filename), "w") as dst:
-        for name in src.namelist():
-            if name != "telesaved.db":
-                dst.writestr(name, src.read(name))
+    filename = (made.get("backup") or made)["filename"]
 
     await send("/api/admin/system", {**system, "download_concurrency": 2})
     await send("/api/admin/playback", {"mode": "off", "quality": 20})
