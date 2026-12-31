@@ -41,6 +41,7 @@ import os
 import re
 import shutil
 import subprocess
+from threading import Lock
 from urllib.parse import quote
 
 import clip
@@ -73,6 +74,11 @@ faiss_keys: list = []
 # ── NudeNet lazy-load state ───────────────────────────────────────────────────
 _nudenet_detector = None
 _nudenet_load_attempted = False
+
+# Videos are analyzed in threads (downloads, reprocessing). One at a time: the models aren't made
+# for parallel use, frames are kept by file name, and one video already uses every core.
+_analysis_lock = Lock()
+_faiss_file_lock = Lock()
 
 
 # ── _bind ─────────────────────────────────────────────────────────────────────
@@ -556,6 +562,12 @@ def compute_embedding(images):
 # ── Tagging ───────────────────────────────────────────────────────────────────
 
 def fused_tag(video_path, rel_path=None, use_learned=True):
+    """Analyze one video: (tags, scores, embedding). Takes seconds to minutes, so never on the event loop."""
+    with _analysis_lock:
+        return _fused_tag(video_path, rel_path, use_learned)
+
+
+def _fused_tag(video_path, rel_path, use_learned):
     frame_paths = extract_frames(video_path)
     if not frame_paths:
         raise RuntimeError(f"No frames could be extracted from {video_path}")
@@ -817,6 +829,11 @@ def build_faiss_index():
 
 
 def _persist_faiss_index(index, keys):
+    with _faiss_file_lock:      # both writers use the same temporary files
+        _write_faiss_index(index, keys)
+
+
+def _write_faiss_index(index, keys):
     """Write the FAISS index and its key list to disk as sidecar files.
 
     Called after every build_faiss_index() that produces a non-empty result.

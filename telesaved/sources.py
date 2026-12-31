@@ -1015,7 +1015,7 @@ async def run_telegram_metadata_backfill_job(job_id, limit=500):
             merge_telegram_metadata_into_item(path, payload, profile)
             updated += 1
             if updated % 20 == 0:
-                save_state()
+                await asyncio.to_thread(save_state)
         except SourceResolveSkipped as e:
             if e.reason == "flood_wait":
                 flood_stop = e.retry_after
@@ -1028,7 +1028,7 @@ async def run_telegram_metadata_backfill_job(job_id, limit=500):
                 break
             errors += 1
             logger.warning("Telegram metadata backfill failed for %s: %s", path, e)
-    save_state()
+    await asyncio.to_thread(save_state)
     if flood_stop is not None:
         finish_job(job_id, "complete_with_errors", f"Stopped early: Telegram asked TeleSaved to wait {flood_stop}s (FloodWait). Updated {updated}; skipped {skipped}; errors {errors}.")
         return
@@ -1036,6 +1036,29 @@ async def run_telegram_metadata_backfill_job(job_id, limit=500):
 
 
 # ================= DOWNLOAD / INGEST =================
+
+# Downloads run side by side, but their files are hashed, analyzed and indexed one after another. So
+# of two copies of a video that arrive together, the second one is recognized as a duplicate.
+_indexing = DownloadLimiter(1)
+
+
+async def _finish_even_if_cancelled(work, *args):
+    """Run `work(*args)` when it's its turn. If the caller is cancelled (a stopped scan), finish it first: the
+    file is already downloaded, and half of its records would be left behind."""
+    async def in_turn():
+        async with _indexing:
+            return await work(*args)
+
+    task = asyncio.create_task(in_turn())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if not task.done():
+            await asyncio.wait({task})
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("Indexing failed for a download whose scan was stopped", exc_info=task.exception())
+        raise
+
 
 async def process_message(message, source_ref="me", source_title="Saved Messages"):
     # The live handler and a sync can meet the same message; only the first one downloads it.
@@ -1143,36 +1166,9 @@ async def _process_message(message, source_ref="me", source_title="Saved Message
         }
         set_download_status(message_key, status)
         logger.info("Starting download for message %s into %s", message.id, folder)
-        def progress_callback(current, total):
-            status["status"] = "downloading"
-            status["current"] = int(current)
-            status["total"] = int(total)
-            status["percent"] = pct(current, total)
-            status["updated_at"] = datetime.now().isoformat(timespec="seconds")
-            status["note"] = f"{format_bytes(current)} / {format_bytes(total)}"
-            update_job(job_id, processed=status["percent"], total=100, current=status.get("filename") or
-            f"message {message.id}", note=status["note"])
-            if job_cancel_requested(job_id) or job_pause_requested(job_id):
-                raise RuntimeError("Download cancelled or paused by user")
-        try:
-            refresh_storage_download_mode()
-            if download_control.get("mode") != "running":
-                status["status"] = "paused"
-                status["note"] = download_control.get("reason", "Downloads paused")
-                status["updated_at"] = datetime.now().isoformat(timespec="seconds")
-                record_download_history(dict(status))
-                clear_download_status(message_key)
-                finish_job(job_id, "paused", status["note"])
-                return
-            update_job(job_id, current=f"message {message.id}", note="Starting Telegram download")
-            file_path = await message.download_media(file=folder, progress_callback=progress_callback)
-            if not file_path:
-                status["status"] = "failed"
-                status["note"] = "No file downloaded"
-                record_download_history(dict(status))
-                clear_download_status(message_key)
-                finish_job(job_id, "failed", status["note"])
-                return
+        async def index_download(file_path):
+            """Hash, analyze and index the downloaded file. The slow steps run in a thread, so the server
+            keeps answering; the shared state changes only here, on the event loop."""
             refresh_storage_download_mode()
             rel = safe_rel_path(file_path, download_root)
             status["filename"] = os.path.basename(file_path)
@@ -1181,14 +1177,14 @@ async def _process_message(message, source_ref="me", source_title="Saved Message
             status["note"] = "Download complete, analyzing file"
             status["updated_at"] = datetime.now().isoformat(timespec="seconds")
             update_job(job_id, processed=100, total=100, current=rel, note="Download complete; analyzing")
-            h = file_hash(file_path)
+            h = await asyncio.to_thread(file_hash, file_path)
             if h in state_hashes:
                 try:
                     os.remove(file_path)
                 except Exception:
                     pass
                 mark_message_seen(message)
-                save_state()
+                await asyncio.to_thread(save_state)
                 status["status"] = "duplicate"
                 status["note"] = "Duplicate file removed"
                 record_download_history(dict(status))
@@ -1197,9 +1193,9 @@ async def _process_message(message, source_ref="me", source_title="Saved Message
                 return
             try:
                 if source_profile.get("auto_tag", True):
-                    t, s, emb = fused_tag(file_path, rel_path=rel)
+                    t, s, emb = await asyncio.to_thread(fused_tag, file_path, rel_path=rel)
                 else:
-                    duration_tmp = get_video_duration_seconds(file_path)
+                    duration_tmp = await asyncio.to_thread(get_video_duration_seconds, file_path)
                     t = ["Movie" if duration_tmp >= 300.0 else "Clip"]
                     s = {"Clip": 1.0 if duration_tmp < 300.0 else 0.0, "Movie": 1.0 if duration_tmp >= 300.0 else 0.0}
                     emb = None
@@ -1211,6 +1207,7 @@ async def _process_message(message, source_ref="me", source_title="Saved Message
                 s = {"Clip": 1.0, "Movie": 0.0}
                 emb = None
                 status["note"] = f"Tagging fallback used: {e}"
+            duration = float(await asyncio.to_thread(get_video_duration_seconds, file_path))
             tags[rel] = t
             scores_store[rel] = s
             if emb is not None:
@@ -1228,7 +1225,7 @@ async def _process_message(message, source_ref="me", source_title="Saved Message
                     "message_date": iso_or_blank(getattr(message, "date", None)),
                     "downloaded_at": datetime.now().isoformat(timespec="seconds"),
                     "original_filename": os.path.basename(file_path),
-                    "duration": float(get_video_duration_seconds(file_path)),
+                    "duration": duration,
                     "size": int(os.path.getsize(file_path)),
                     "sha256": h,
                     "modified":
@@ -1253,15 +1250,55 @@ async def _process_message(message, source_ref="me", source_title="Saved Message
                 logger.warning("Could not queue a playback copy for %s: %s", rel, e)
             mark_message_seen(message)
             state_hashes.add(h)
-            save_state()
-            fi, fk = build_faiss_index()
-            _persist_faiss_index(fi, fk)
+            await asyncio.to_thread(save_state)
+            for _ in range(3):
+                fi, fk = await asyncio.to_thread(build_faiss_index)
+                await asyncio.to_thread(_persist_faiss_index, fi, fk)
+                if all(key in embeddings_store for key in fk):
+                    break       # else a video was deleted meanwhile; it must not stay searchable
             status["status"] = "complete"
             status["path"] = rel
             status["note"] = "Indexed successfully"
             status["updated_at"] = datetime.now().isoformat(timespec="seconds")
             finish_job(job_id, "complete", "Indexed successfully")
             return fi, fk
+        last_progress = 0.0
+        def progress_callback(current, total):
+            status["status"] = "downloading"
+            status["current"] = int(current)
+            status["total"] = int(total)
+            status["percent"] = pct(current, total)
+            status["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            status["note"] = f"{format_bytes(current)} / {format_bytes(total)}"
+            if job_cancel_requested(job_id) or job_pause_requested(job_id):
+                raise RuntimeError("Download cancelled or paused by user")
+            # Every job update rewrites the job file, and a fast download reports many times a second.
+            nonlocal last_progress
+            if current < total and time.monotonic() - last_progress < 1.0:
+                return
+            last_progress = time.monotonic()
+            update_job(job_id, processed=status["percent"], total=100, current=status.get("filename") or
+            f"message {message.id}", note=status["note"])
+        try:
+            refresh_storage_download_mode()
+            if download_control.get("mode") != "running":
+                status["status"] = "paused"
+                status["note"] = download_control.get("reason", "Downloads paused")
+                status["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                record_download_history(dict(status))
+                clear_download_status(message_key)
+                finish_job(job_id, "paused", status["note"])
+                return
+            update_job(job_id, current=f"message {message.id}", note="Starting Telegram download")
+            file_path = await message.download_media(file=folder, progress_callback=progress_callback)
+            if not file_path:
+                status["status"] = "failed"
+                status["note"] = "No file downloaded"
+                record_download_history(dict(status))
+                clear_download_status(message_key)
+                finish_job(job_id, "failed", status["note"])
+                return
+            return await _finish_even_if_cancelled(index_download, file_path)
         except Exception as e:
             status["status"] = "failed"
             status["note"] = str(e)

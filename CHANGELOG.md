@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: TeleSaved stopped answering for many seconds at a time.** Pages, videos and sign-ins had to wait whenever a new video was analyzed or the library was saved, and it was saved even while someone was only watching a video.
+  - New videos are now analyzed in the background, one at a time. If you stop a sync, videos that are already downloaded are still finished.
+  - A save now writes only what changed. In a test with 8,000 made-up videos, saving a playback position went from 14 seconds to 0.3 seconds.
+  - `state.json`, the readable copy of the library, is now written once an hour and with every metadata backup, not at every save. TeleSaved itself uses the database, `telesaved.db`.
+
 ## 5.3.0 — Safe to share
 
 **After upgrading:**

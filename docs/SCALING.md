@@ -42,11 +42,13 @@ Every indexed video contributes one entry to each structure.
 ### SQLite persistence
 
 State is persisted to `telesaved.db` (path: `BASE_PATH/telesaved.db`). The `videos` table stores all six
-fields as JSON blobs per row. A legacy `state.json` snapshot is also written on every save
-([`telesaved/state.py:292-295`](../telesaved/state.py)).
+fields as JSON blobs per row. A legacy `state.json` snapshot is written in the background, at most once an
+hour, and with every metadata backup (`write_due_snapshot` in [`telesaved/state.py`](../telesaved/state.py)).
 
-The save is a **full DELETE + INSERT** transaction — not incremental updates
-([`telesaved/state.py:251-289`](../telesaved/state.py)). Cost scales O(n) with library size.
+A save writes only new and changed rows (`persist_state_to_sqlite` in [`telesaved/state.py`](../telesaved/state.py)).
+Finding them still means encoding the tags, scores and metadata of every video, so the cost scales O(n) with
+library size, but embeddings are skipped: about 0.3 seconds for 8,000 videos. Anything on the event loop that
+saves must use `await asyncio.to_thread(save_state)`.
 
 ### FAISS semantic index
 
@@ -87,7 +89,7 @@ Metadata estimate assumes ~5 KB average per video (moderate Telegram metadata).
 | Duplicate report (with hashing) | `app.py:2803` | O(n) + O(min(250, missing)) file reads | ~1–60 s | `hash_scan_limit=250` caps new reads |
 | Index sweep | `app.py:5020` | O(n) filesystem `exists()` checks | ~1–10 min | Runs every 6 h; non-blocking acquire |
 | FAISS index rebuild | `telesaved/pipeline.py:731` | O(n) + `np.vstack` | ~0.5–5 s | Triggered by delete, reprocess, sweep |
-| `save_state()` | `telesaved/state.py:292` | O(n) DELETE+INSERT SQLite | ~1–10 s | Called ~30+ times per user session |
+| `save_state()` | `telesaved/state.py` | O(n) to find changes, writes only those | ~0.3 s (8,000 videos) | Called ~30+ times per user session |
 | Reprocess single file | `telesaved/pipeline.py:650` | O(1) CLIP + YOLO + NudeNet | ~3–8 s (CPU) | Triggers FAISS rebuild after |
 | Reprocess all files | `app.py:4812` | O(n) sequential reprocess | Hours at large scale | Rate limited by CPU throughput |
 | Rules engine (on ingest) | `app.py:5359` | O(r) per video (r = rule count) | Negligible for <100 rules | Runs per download |
@@ -132,19 +134,16 @@ Metadata estimate assumes ~5 KB average per video (moderate Telegram metadata).
 
 ## 5. Known Bottlenecks
 
-### B-1 — `save_state()`: full table rewrite on every change
+### B-1 — `save_state()`: every video is compared on every change
 
-**File:** [`telesaved/state.py:251-289`](../telesaved/state.py)
+**File:** `persist_state_to_sqlite` in [`telesaved/state.py`](../telesaved/state.py)
 
-Every call to `save_state()` executes three `DELETE FROM` statements followed by bulk `INSERT OR REPLACE`
-for all rows. There is no incremental row-level update. It is called from ~30+ code paths including single-video
-tag edits, rule applications, downloads, and audio analysis.
+A save writes only new and changed rows, but to find them it encodes the tags, scores and metadata of every
+video. Embeddings, the largest part, are skipped. It is called from ~30+ code paths including single-video
+tag edits, playback positions, downloads, and audio analysis.
 
-**Impact:** At 10,000 videos, each `save_state()` call serialises ~50 MB of JSON and rewrites the SQLite tables.
-Latency is typically 1–10 s depending on disk speed. Under concurrent user activity this serialises
-behind `sqlite_lock` ([`telesaved/state.py:47`](../telesaved/state.py)).
-
-**Workaround (today):** Use an SSD for `BASE_PATH`. Reduce concurrent edit operations.
+**Impact:** About 0.3 s for 8,000 videos on a desktop PC, more with long transcripts. Request handlers and
+downloads save in a thread, so the server keeps answering meanwhile. Saves wait for each other.
 
 ---
 
@@ -277,7 +276,7 @@ probed from disk. Prevents the dashboard from blocking on large numbers of unpro
 
 ### General
 
-- **Use an SSD for `BASE_PATH`** — `save_state()` rewrites the SQLite database on every change. SSD write
+- **Use an SSD for `BASE_PATH`** — `save_state()` writes to the SQLite database on every change. SSD write
   latency (0.1–1 ms) vs. HDD (10–50 ms) makes a 10–50× difference at large library sizes.
 - **Keep video files on the same storage volume as `BASE_PATH`** — the index sweep, duplicate report, and
   metadata probes all call `os.path.exists()` and `os.path.getsize()` for every indexed file. Network
@@ -312,7 +311,7 @@ optimisation work item (Priority 4B in [`docs/ROADMAP.md`](ROADMAP.md)).
 
 | Improvement | Bottleneck addressed | Impact |
 |---|---|---|
-| Incremental `save_state()` — row-level `UPDATE` for changed rows only | B-1 | 10–100× faster for single-video edits |
+| `save_state()` told which videos changed, instead of comparing all | B-1 | Save time no longer grows with the library |
 | FAISS incremental add/remove instead of full rebuild | B-2 | Eliminates full rebuild cost on single-video mutations |
 | Cache `collection_counts()` per request or on a short TTL | B-3 | Removes O(c × n) from dashboard hot path |
 | Configurable `INDEX_SWEEP_INTERVAL_SECONDS` in `config.json` | B-4 | Lets operators reduce I/O on large network libraries |
