@@ -140,6 +140,8 @@ System log viewer (live tail) and feedback viewer. Logs are also available at `{
 
 Metadata backups include state/config-related data, not the original media files. Maintain independent media backups.
 
+Restoring a backup on this page keeps the audit log: it then holds the entries from before and after the backup. The manual procedure below replaces the whole database, including the log.
+
 ### What is backed up
 
 - `telesaved.db` — all video metadata, tags, transcripts, ratings, watch-later, personal states.
@@ -153,7 +155,7 @@ Media files (the videos themselves) are **not** backed up — they live at `{bas
 ### Manual backup procedure
 
 ```bash
-# Stop the service (optional but safe)
+# Stop the service, so that the files belong together
 sudo systemctl stop telesaved
 
 # Copy the critical metadata files
@@ -161,6 +163,7 @@ VAULT=/path/to/your/base_path
 BACKUP=/path/to/backup/destination/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP"
 cp "$VAULT/telesaved.db"       "$BACKUP/"
+cp "$VAULT/telesaved.db-wal"   "$BACKUP/" 2>/dev/null || true   # the newest changes, if there are any
 cp /opt/telesaved/config.json  "$BACKUP/"
 cp "$VAULT/settings.json"      "$BACKUP/" 2>/dev/null || true
 cp "$VAULT/auth.json"          "$BACKUP/" 2>/dev/null || true
@@ -177,7 +180,9 @@ sudo systemctl stop telesaved
 VAULT=/path/to/your/base_path
 BACKUP=/path/to/backup/destination/20240101-120000  # your backup folder
 
+rm -f "$VAULT/telesaved.db-wal" "$VAULT/telesaved.db-shm"   # these belong to the database you replace
 cp "$BACKUP/telesaved.db"      "$VAULT/"
+cp "$BACKUP/telesaved.db-wal"  "$VAULT/" 2>/dev/null || true
 cp "$BACKUP/config.json"       /opt/telesaved/
 cp "$BACKUP/settings.json"     "$VAULT/" 2>/dev/null || true
 cp "$BACKUP/auth.json"         "$VAULT/" 2>/dev/null || true

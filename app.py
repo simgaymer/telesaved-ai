@@ -3270,13 +3270,19 @@ def create_metadata_backup(label="manual"):
     save_settings()
     save_feedback()
     save_trash_index()
-    with zipfile.ZipFile(backup_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", json.dumps(backup_manifest(), indent=2))
-        for src, arcname in ((DB_FILE, "telesaved.db"), (STATE_FILE, "state.json"), (SETTINGS_FILE,
-        "settings.json"), (FEEDBACK_FILE, "feedback.json"), (TRASH_INDEX_FILE, "trash_index.json"),
-        (CONFIG_FILE, "config.json")):
-            if os.path.exists(src):
-                zf.write(src, arcname)
+    db_copy = f"{backup_path}.db-tmp"
+    try:
+        _state.copy_database(db_copy)
+        with zipfile.ZipFile(backup_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps(backup_manifest(), indent=2))
+            for src, arcname in ((db_copy, "telesaved.db"), (STATE_FILE, "state.json"), (SETTINGS_FILE,
+            "settings.json"), (FEEDBACK_FILE, "feedback.json"), (TRASH_INDEX_FILE, "trash_index.json"),
+            (CONFIG_FILE, "config.json")):
+                if os.path.exists(src):
+                    zf.write(src, arcname)
+    finally:
+        if os.path.exists(db_copy):
+            os.remove(db_copy)
     logger.info("Created metadata backup %s", backup_path)
     return backup_file_info(backup_path)
 def load_json_from_backup(zf, name, default):
@@ -3310,11 +3316,14 @@ def restore_metadata_backup(path):
             restored_db_bytes = zf.read("telesaved.db")
     if restored_db_bytes:
         db_restore_tmp = f"{DB_FILE}.restore-tmp"
-        with open(db_restore_tmp, "wb") as f:
-            f.write(restored_db_bytes)
-        if os.path.exists(DB_FILE):
-            shutil.copy2(DB_FILE, f"{DB_FILE}.pre-restore-{timestamp_for_filename()}")
-        os.replace(db_restore_tmp, DB_FILE)
+        try:
+            with open(db_restore_tmp, "wb") as f:
+                f.write(restored_db_bytes)
+            _state.copy_database(f"{DB_FILE}.pre-restore-{timestamp_for_filename()}")
+            _state.replace_database(db_restore_tmp)
+        finally:
+            if os.path.exists(db_restore_tmp):
+                os.remove(db_restore_tmp)
         init_sqlite_db()
         restored_state = load_state_from_sqlite(restored_state or {})
     if not isinstance(restored_state, dict):
@@ -6418,6 +6427,13 @@ async def api_auth_admin_payload(request):
         "ldap": {"settings": ldap_sanitized_settings(), "status": ldap_status_payload()},
         "oidc": {"settings": oidc_sanitized_settings(), "status": oidc_status_payload()},
     })
+def log_sign_in_settings(request, action, name, before, after, server):
+    """Audit log entry with the names of the changed settings. Some are secret, so without their values."""
+    changed = sorted(key for key in after if after[key] != before.get(key))
+    if changed:
+        actor = (auth_current_user(request) or {}).get("username") or "system"
+        append_audit_log(actor, action, f"{name} {'on' if after.get('enabled') else 'off'}, "
+                                        f"server {str(server)[:80]}; changed: {', '.join(changed)}")
 @routes.get("/api/auth/ldap/settings")
 async def api_auth_ldap_settings_get(request):
     denied = require_permission_response(request, "security.manage")
@@ -6434,7 +6450,9 @@ async def api_auth_ldap_settings_put(request):
         data = await request.json()
     except Exception:
         data = {}
+    before = json.loads(json.dumps(ldap_settings_current()))
     settings = ldap_update_settings(data.get("settings") if isinstance(data.get("settings"), dict) else data)
+    log_sign_in_settings(request, "ldap.settings", "LDAP", before, settings, settings.get("server_uri"))
     logger.info("LDAP settings updated enabled=%s server=%s user_base=%s", settings.get("enabled"),
     settings.get("server_uri"), settings.get("user_search_base"))
     return web.json_response({"ok": True, "settings": ldap_sanitized_settings(settings), "status":
@@ -6498,6 +6516,8 @@ async def api_auth_ldap_sync_user(request):
             "ldap_group_dns": ldap_dns,
         }
         user = sync_ldap_user(username, user_info, mapped_groups)
+        _actor = (auth_current_user(request) or {}).get("username") or "system"
+        append_audit_log(_actor, "user.sync", f"Synced user {username} from LDAP")
         return web.json_response({"ok": True, "user": user, "ldap_groups": ldap_names, "mapped_groups":
         mapped_groups})
     except Exception as e:
@@ -6528,10 +6548,12 @@ async def api_auth_oidc_settings_put(request):
         data = {}
     if not isinstance(data, dict):
         return web.json_response({"ok": False, "error": "Settings must be a JSON object"}, status=400)
+    before = json.loads(json.dumps(oidc_settings_current()))
     try:
         settings = oidc_update_settings(data.get("settings") if "settings" in data else data)
     except ValueError as e:
         return web.json_response({"ok": False, "error": str(e)}, status=400)
+    log_sign_in_settings(request, "oidc.settings", "Single sign-on", before, settings, settings.get("issuer"))
     logger.info("OIDC settings updated enabled=%s issuer=%s client_id=%s client_secret_set=%s",
         settings.get("enabled"), settings.get("issuer"), settings.get("client_id"), bool(settings.get("client_secret")))
     return web.json_response({"ok": True, "settings": oidc_sanitized_settings(settings),
@@ -8974,6 +8996,7 @@ async def api_admin_backups_download(request):
 @routes.post("/api/admin/backups/restore")
 async def api_admin_backups_restore(request):
     tmp_path = None
+    filename = "from an uploaded file"
     try:
         content_type = request.headers.get("Content-Type", "")
         if "multipart/form-data" in content_type:
@@ -8999,13 +9022,14 @@ async def api_admin_backups_restore(request):
         # Here, not in the restore's thread: it can wake downloads waiting on this event loop.
         _sources.set_download_concurrency(get_download_concurrency())
         _actor = (auth_current_user(request) or {}).get("username") or "system"
-        append_audit_log(_actor, "backup.restore", "Restored backup")
+        append_audit_log(_actor, "backup.restore", f"Restored backup {filename}")
         return web.json_response({"ok": True, "result": result})
     except Exception as e:
         logger.exception("Backup restore failed")
         return web.json_response({"ok": False, "error": str(e)}, status=500)
     finally:
-        if tmp_path and tmp_path.startswith(tempfile.gettempdir()) and os.path.exists(tmp_path):
+        # Only an upload: a data folder can be in the temporary folder too.
+        if tmp_path and os.path.basename(tmp_path).startswith("telesaved-restore-") and os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
             except Exception:

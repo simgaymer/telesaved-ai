@@ -107,6 +107,10 @@ Names are written as `file.test`, without `.py`.
 | Only an administrator can save the setup page | 5.2.2 | `test_setup_save.test_only_an_admin_saves_the_settings` |
 | `bind_host` limits the addresses, and a mistake never opens more | Next | `test_listen.test_answers_only_on_the_chosen_address`, `test_listen.test_no_usable_address_stops_the_start`, `test_listen.test_a_typing_mistake_in_config_json_does_not_open_every_address` |
 | The listed administrator actions are in the audit log, without passwords | 4.5.11 | `test_security_claims.test_admin_actions_are_in_the_audit_log` |
+| Changes to LDAP and single sign-on settings are in the audit log, without secrets | Next | `test_audit_log.test_sign_in_settings_are_logged_without_secrets` |
+| Restoring a backup never removes audit log entries | Next | `test_audit_log.test_restoring_a_backup_keeps_the_audit_log`, `test_audit_log.test_a_backup_from_before_the_audit_log_keeps_it_too` |
+| Backups, and the copies made before a restore, have the newest changes | Next | `test_audit_log.test_backups_have_the_newest_changes` |
+| A damaged backup changes nothing | Next | `test_audit_log.test_a_damaged_backup_changes_nothing` |
 | Only administrators can read the audit log | 4.5.11 | `test_rbac_http.test_manager_forbidden_admin` |
 | The service runs as its own user, not as root | 4.5.0 | `test_security_claims.test_the_service_does_not_run_as_root` |
 | The package never contains the server's own data | 4.5.16 | `test_deb_builder.test_packaged_paths_exclude_live_data` |
