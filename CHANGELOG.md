@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 5.3.0 — Safe to share
+
+**After upgrading:**
+
+- Make a new metadata backup. Older ones may lack the last changes made before them.
+- If you changed tag prompts, the bulk weight, playback copies or **Concurrent downloads**, set them again once. They were lost at every restart.
+- If you use LDAP or single sign-on, check the list of users: people you had disabled could get back in.
+- If your LDAP server's certificate comes from your own certificate authority or is self-signed, set `ca_file`, or LDAP users can't sign in.
+- If TeleSaved is behind a reverse proxy or tunnel, set `trusted_proxies`, or all visitors count as one address.
+
+**What changed:**
 
 - **The web interface no longer needs the internet.** The browser used to download React and a compiler from unpkg.com, then compile the interface at every visit. TeleSaved now serves the interface itself, already compiled. It opens faster, works when the internet is down, and runs no code from another site.
   - After an upgrade, browsers pick up the new interface at the next visit, without clearing their cache.
@@ -64,7 +74,7 @@
 - **Security fix: restoring a backup no longer removes entries from the audit log.** The log went back to the time of the backup, so a restore could hide what was done since then. Now the entries of both are kept, and the entry about the restore names the backup.
   - Fixed as well: a backup with a damaged database replaced the working one before the error was noticed. Now nothing changes.
 - **Changes to the sign-in settings are now in the audit log.** It names the LDAP and single sign-on settings that changed, without passwords or secrets. Syncing a user from LDAP is logged too.
-- **Fixed: deleting all exact duplicates could stop the whole server until it was done.** Every page and running download waited while it scanned the library. They now continue.
+- **Fixed: deleting all exact duplicates could stop the whole server until it was done.** Only an administrator can start it, through the API. Every page and running download waited while it scanned the library. They now continue.
   - Right before each delete, TeleSaved checks that the copy it keeps is still there. If something changed since the scan, it skips that file and lists it under `skipped`.
 - **Fixed: the setup wizard's fields are lined up under their labels.** They ran into each other on one line.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.

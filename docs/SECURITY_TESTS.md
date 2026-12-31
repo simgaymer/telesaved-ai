@@ -1,6 +1,6 @@
 # Security claims and their tests
 
-Every security claim in `CHANGELOG.md`, with the test that fails if it stops being true. `Since` is the version that made the claim; "Next" is the version after 5.2.2.
+Every security claim in `CHANGELOG.md`, with the test that fails if it stops being true. `Since` is the version that made the claim.
 
 Add a row when a change makes a new claim. `tests/test_security_claims.py` fails when a test named here no longer exists. It can't tell whether the test still checks enough, so read the row before you change one of these tests.
 
@@ -12,7 +12,7 @@ Names are written as `file.test`, without `.py`.
 | --- | --- | --- |
 | The first administrator can be created only once, with the code from the server's log | 4.4.0, Next | `test_setup_code.test_no_account_without_the_code`, `test_setup_code.test_the_code_creates_the_account_once`, `test_setup_code.test_no_page_shows_the_code`, `test_setup_code.test_every_start_has_a_new_code` |
 | Without accounts, the API and all media are closed | 4.4.0, Next | `test_rbac_http.test_no_users_requires_bootstrap`, `test_setup_code.test_media_stays_closed_while_there_are_no_accounts` |
-| A damaged `auth.json` never lets a visitor create an administrator, and setup doesn't overwrite it | Next | `test_accounts_file.test_a_damaged_file_is_an_error`, `test_accounts_file.test_the_service_does_not_start_without_its_accounts`, `test_accounts_file.test_setup_does_not_overwrite_damaged_accounts` |
+| A damaged `auth.json` never lets a visitor create an administrator, and setup doesn't overwrite it | 5.3.0 | `test_accounts_file.test_a_damaged_file_is_an_error`, `test_accounts_file.test_the_service_does_not_start_without_its_accounts`, `test_accounts_file.test_setup_does_not_overwrite_damaged_accounts` |
 | Without signing in, nothing but the sign-in page answers, and the setup page until the first account exists | 4.4.0 | `test_rbac_http.test_unauthenticated_requires_login`, `test_route_coverage.test_public_paths_match_middleware` |
 | Passwords are stored salted and hashed | 4.4.0 | `test_auth_unit.test_hash_password_is_salted_pbkdf2` |
 | Local sign-in works, and refuses wrong passwords and disabled users | 4.5.16 | `test_rbac_http.test_login_ok_sets_cookie`, `test_rbac_http.test_login_wrong_password`, `test_rbac_http.test_login_disabled_user_rejected` |
@@ -21,20 +21,20 @@ Names are written as `file.test`, without `.py`.
 | Scripts can't read the sign-in cookie | 4.5.7 | `test_auth_unit.test_make_auth_response_cookie_flags` |
 | Tokens in an address are not accepted | 4.5.7 | `test_security_claims.test_the_unlock_token_is_not_accepted_in_an_address`, `test_security_claims.test_the_sign_in_token_is_not_accepted_in_an_address` |
 | Expired sessions are refused, and their number stays bounded | 4.5.9 | `test_auth_unit.test_expired_session_rejected_and_dropped`, `test_auth_unit.test_session_eviction_cap` |
-| A new password signs that user out everywhere else, and ends their PIN unlocks there | Next | `test_rbac_http.test_a_new_password_signs_the_user_out_everywhere`, `test_rbac_http.test_your_own_new_password_keeps_only_this_session`, `test_privacy_pin.test_a_new_password_ends_the_users_other_unlocks` |
-| Changing your own password needs the current one, and signs you out everywhere else | Next | `test_password_change.test_every_local_user_can_change_their_own_password`, `test_password_change.test_a_refused_change_changes_nothing`, `test_password_change.test_it_needs_a_session` |
-| Wrong current passwords count towards the sign-in limits | Next | `test_password_change.test_wrong_current_passwords_count_as_failed_sign_ins`, `test_password_change.test_failed_sign_ins_count_here_too` |
-| Passwords can't be changed while TeleSaved is locked with the PIN | Next | `test_password_change.test_it_is_closed_while_the_pin_is_locked` |
-| TeleSaved doesn't set passwords for LDAP and single sign-on users | Next | `test_password_change.test_passwords_kept_elsewhere_cannot_be_set` |
-| Password changes are in the audit log, without the password | Next | `test_password_change.test_a_password_change_is_logged_without_the_password` |
-| Sessions of a disabled or deleted user end, and don't come back with the account | Next | `test_rbac_http.test_disabled_user_session_dropped`, `test_rbac_http.test_old_sessions_do_not_come_back_with_the_account` |
+| A new password signs that user out everywhere else, and ends their PIN unlocks there | 5.3.0 | `test_rbac_http.test_a_new_password_signs_the_user_out_everywhere`, `test_rbac_http.test_your_own_new_password_keeps_only_this_session`, `test_privacy_pin.test_a_new_password_ends_the_users_other_unlocks` |
+| Changing your own password needs the current one, and signs you out everywhere else | 5.3.0 | `test_password_change.test_every_local_user_can_change_their_own_password`, `test_password_change.test_a_refused_change_changes_nothing`, `test_password_change.test_it_needs_a_session` |
+| Wrong current passwords count towards the sign-in limits | 5.3.0 | `test_password_change.test_wrong_current_passwords_count_as_failed_sign_ins`, `test_password_change.test_failed_sign_ins_count_here_too` |
+| Passwords can't be changed while TeleSaved is locked with the PIN | 5.3.0 | `test_password_change.test_it_is_closed_while_the_pin_is_locked` |
+| TeleSaved doesn't set passwords for LDAP and single sign-on users | 5.3.0 | `test_password_change.test_passwords_kept_elsewhere_cannot_be_set` |
+| Password changes are in the audit log, without the password | 5.3.0 | `test_password_change.test_a_password_change_is_logged_without_the_password` |
+| Sessions of a disabled or deleted user end, and don't come back with the account | 5.3.0 | `test_rbac_http.test_disabled_user_session_dropped`, `test_rbac_http.test_old_sessions_do_not_come_back_with_the_account` |
 | Expired PIN unlocks are cleaned up | 4.5.9 | `test_security_claims.test_expired_unlocks_are_dropped` |
 | 10 failures for one username from one address block only that pair | 4.5.7, Next | `test_signin_limits.test_limits_are_the_documented_ones`, `test_signin_limits.test_user_is_blocked_from_one_address` |
-| 50 failures from one address block password sign-ins from it | Next | `test_signin_limits.test_address_is_blocked_after_failing_across_usernames` |
-| People already signed in aren't affected by a block | Next | `test_security_claims.test_a_blocked_address_keeps_people_signed_in` |
-| Lockouts are in the audit log | Next | `test_signin_limits.test_user_is_blocked_from_one_address`, `test_privacy_pin.test_lockout_refuses_the_right_pin_and_only_that_user` |
-| `X-Forwarded-For` counts only from a listed proxy | Next | `test_signin_limits.test_forwarded_header_is_ignored_by_default`, `test_signin_limits.test_client_address` |
-| A failed sign-in doesn't show whether the username exists | Next | `test_signin_limits.test_answer_does_not_reveal_whether_the_username_exists` |
+| 50 failures from one address block password sign-ins from it | 5.3.0 | `test_signin_limits.test_address_is_blocked_after_failing_across_usernames` |
+| People already signed in aren't affected by a block | 5.3.0 | `test_security_claims.test_a_blocked_address_keeps_people_signed_in` |
+| Lockouts are in the audit log | 5.3.0 | `test_signin_limits.test_user_is_blocked_from_one_address`, `test_privacy_pin.test_lockout_refuses_the_right_pin_and_only_that_user` |
+| `X-Forwarded-For` counts only from a listed proxy | 5.3.0 | `test_signin_limits.test_forwarded_header_is_ignored_by_default`, `test_signin_limits.test_client_address` |
+| A failed sign-in doesn't show whether the username exists | 5.3.0 | `test_signin_limits.test_answer_does_not_reveal_whether_the_username_exists` |
 
 ## Single sign-on and LDAP
 
@@ -47,10 +47,10 @@ Names are written as `file.test`, without `.py`.
 | A disabled single sign-on user can't sign in, also with a new username | 4.5.16, Next | `test_oidc.test_disabled_oidc_user_is_refused_and_stays_disabled`, `test_oidc.test_a_disabled_user_with_a_new_username_is_refused`, `test_oidc.test_disabling_one_of_two_accounts_keeps_the_person_out` |
 | The client secret is never returned or logged | 4.5.16 | `test_oidc.test_settings_never_return_client_secret`, `test_oidc.test_callback_logs_never_contain_code_or_secret` |
 | LDAP sign-in checks the user's own password | 4.4.1 | `test_security_claims.test_ldap_sign_in_checks_the_users_own_password`, `test_security_claims.test_ldap_sign_in_is_refused` |
-| A disabled LDAP user can't sign in, and neither signing in nor syncing enables the account again | Next | `test_security_claims.test_a_disabled_ldap_user_cannot_sign_in`, `test_security_claims.test_syncing_a_disabled_ldap_user_keeps_them_disabled` |
+| A disabled LDAP user can't sign in, and neither signing in nor syncing enables the account again | 5.3.0 | `test_security_claims.test_a_disabled_ldap_user_cannot_sign_in`, `test_security_claims.test_syncing_a_disabled_ldap_user_keeps_them_disabled` |
 | What the user types can't change an LDAP search | 4.4.1 | `test_security_claims.test_ldap_filters_escape_what_the_user_typed` |
 | With StartTLS on, it starts before a password is sent | 4.4.1 | `test_security_claims.test_ldap_starts_tls_before_any_password` |
-| Over `ldaps://` and StartTLS, no password is sent to an LDAP server whose certificate isn't trusted or has another name | Next | `test_ldap_tls.test_a_server_with_the_wrong_certificate_gets_no_password`, `test_ldap_tls.test_a_missing_ca_file_is_an_error` |
+| Over `ldaps://` and StartTLS, no password is sent to an LDAP server whose certificate isn't trusted or has another name | 5.3.0 | `test_ldap_tls.test_a_server_with_the_wrong_certificate_gets_no_password`, `test_ldap_tls.test_a_missing_ca_file_is_an_error` |
 | LDAP never takes over a local account | 4.4.1 | `test_security_claims.test_ldap_does_not_take_over_a_local_account` |
 | The LDAP bind password is never returned | 4.4.1 | `test_security_claims.test_ldap_bind_password_is_never_returned` |
 
@@ -84,33 +84,33 @@ Names are written as `file.test`, without `.py`.
 
 | Claim | Since | Test |
 | --- | --- | --- |
-| The browser runs and loads only what TeleSaved serves, and no other site can frame it | Next | `test_security_headers.test_the_policy_allows_only_telesaved_itself`, `test_browser_pages.test_every_page_opens_without_errors` |
-| Every response carries the rules, including files and errors | Next | `test_security_headers.test_every_route`, `test_security_headers.test_files_ranges_and_errors` |
-| No code comes from another site (replaces the 4.5.4 integrity hashes) | Next | `test_deb_builder.test_the_page_loads_only_packaged_files` |
+| The browser runs and loads only what TeleSaved serves, and no other site can frame it | 5.3.0 | `test_security_headers.test_the_policy_allows_only_telesaved_itself`, `test_browser_pages.test_every_page_opens_without_errors` |
+| Every response carries the rules, including files and errors | 5.3.0 | `test_security_headers.test_every_route`, `test_security_headers.test_files_ranges_and_errors` |
+| No code comes from another site (replaces the 4.5.4 integrity hashes) | 5.3.0 | `test_deb_builder.test_the_page_loads_only_packaged_files` |
 
 ## Privacy PIN
 
 | Claim | Since | Test |
 | --- | --- | --- |
-| Wrong PINs lock that user out, from 1 minute up to 1 hour | Next | `test_privacy_pin.test_fifth_wrong_pin_locks_and_the_wait_doubles_up_to_an_hour`, `test_privacy_pin.test_lockout_refuses_the_right_pin_and_only_that_user` |
-| An administrator's password ends the wait but doesn't unlock | Next | `test_privacy_pin.test_admin_password_ends_the_wait_but_does_not_unlock`, `test_privacy_pin.test_who_cannot_end_the_wait` |
-| Scripts can't read the unlock cookie | Next | `test_privacy_pin.test_every_signed_in_user_can_unlock_and_the_token_stays_out_of_reach` |
-| An unlock belongs to one user and ends at sign-out | Next | `test_privacy_pin.test_an_unlock_belongs_to_one_user_and_ends_at_sign_out` |
-| It locks again after the set time without activity | Next | `test_privacy_pin.test_an_unlock_expires_without_requests`, `test_browser_pages.test_privacy_pin` |
-| User management is closed and source names are hidden while locked | Next | `test_privacy_pin.test_nothing_else_works_while_locked`, `test_privacy_pin.test_source_names_are_hidden_while_locked` |
+| Wrong PINs lock that user out, from 1 minute up to 1 hour | 5.3.0 | `test_privacy_pin.test_fifth_wrong_pin_locks_and_the_wait_doubles_up_to_an_hour`, `test_privacy_pin.test_lockout_refuses_the_right_pin_and_only_that_user` |
+| An administrator's password ends the wait but doesn't unlock | 5.3.0 | `test_privacy_pin.test_admin_password_ends_the_wait_but_does_not_unlock`, `test_privacy_pin.test_who_cannot_end_the_wait` |
+| Scripts can't read the unlock cookie | 5.3.0 | `test_privacy_pin.test_every_signed_in_user_can_unlock_and_the_token_stays_out_of_reach` |
+| An unlock belongs to one user and ends at sign-out | 5.3.0 | `test_privacy_pin.test_an_unlock_belongs_to_one_user_and_ends_at_sign_out` |
+| It locks again after the set time without activity | 5.3.0 | `test_privacy_pin.test_an_unlock_expires_without_requests`, `test_browser_pages.test_privacy_pin` |
+| User management is closed and source names are hidden while locked | 5.3.0 | `test_privacy_pin.test_nothing_else_works_while_locked`, `test_privacy_pin.test_source_names_are_hidden_while_locked` |
 
 ## Server, package and moving
 
 | Claim | Since | Test |
 | --- | --- | --- |
-| Once an account exists, only an administrator can use the setup page's calls and the installation checks | Next | `test_setup_save.test_with_an_account_only_an_admin_uses_the_setup_calls` |
+| Once an account exists, only an administrator can use the setup page's calls and the installation checks | 5.3.0 | `test_setup_save.test_with_an_account_only_an_admin_uses_the_setup_calls` |
 | Only an administrator can save the setup page | 5.2.2 | `test_setup_save.test_only_an_admin_saves_the_settings` |
-| `bind_host` limits the addresses, and a mistake never opens more | Next | `test_listen.test_answers_only_on_the_chosen_address`, `test_listen.test_no_usable_address_stops_the_start`, `test_listen.test_a_typing_mistake_in_config_json_does_not_open_every_address` |
+| `bind_host` limits the addresses, and a mistake never opens more | 5.3.0 | `test_listen.test_answers_only_on_the_chosen_address`, `test_listen.test_no_usable_address_stops_the_start`, `test_listen.test_a_typing_mistake_in_config_json_does_not_open_every_address` |
 | The listed administrator actions are in the audit log, without passwords | 4.5.11 | `test_security_claims.test_admin_actions_are_in_the_audit_log` |
-| Changes to LDAP and single sign-on settings are in the audit log, without secrets | Next | `test_audit_log.test_sign_in_settings_are_logged_without_secrets` |
-| Restoring a backup never removes audit log entries | Next | `test_audit_log.test_restoring_a_backup_keeps_the_audit_log`, `test_audit_log.test_a_backup_from_before_the_audit_log_keeps_it_too` |
-| Backups, and the copies made before a restore, have the newest changes | Next | `test_audit_log.test_backups_have_the_newest_changes` |
-| A damaged backup changes nothing | Next | `test_audit_log.test_a_damaged_backup_changes_nothing` |
+| Changes to LDAP and single sign-on settings are in the audit log, without secrets | 5.3.0 | `test_audit_log.test_sign_in_settings_are_logged_without_secrets` |
+| Restoring a backup never removes audit log entries | 5.3.0 | `test_audit_log.test_restoring_a_backup_keeps_the_audit_log`, `test_audit_log.test_a_backup_from_before_the_audit_log_keeps_it_too` |
+| Backups, and the copies made before a restore, have the newest changes | 5.3.0 | `test_audit_log.test_backups_have_the_newest_changes` |
+| A damaged backup changes nothing | 5.3.0 | `test_audit_log.test_a_damaged_backup_changes_nothing` |
 | Only administrators can read the audit log | 4.5.11 | `test_rbac_http.test_manager_forbidden_admin` |
 | The service runs as its own user, not as root | 4.5.0 | `test_security_claims.test_the_service_does_not_run_as_root` |
 | The package never contains the server's own data | 4.5.16 | `test_deb_builder.test_packaged_paths_exclude_live_data` |
