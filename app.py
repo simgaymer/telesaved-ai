@@ -11,6 +11,7 @@ import asyncio
 import logging
 import subprocess
 import tempfile
+import threading
 import zipfile
 import csv
 import io
@@ -3529,92 +3530,92 @@ def choose_exact_duplicate_keeper(items):
             path.lower(),
         )
     return sorted(candidates, key=sort_key)[0]
+# Not job_lock: the event loop takes that for every job update, so holding it stops the whole server.
+duplicate_delete_lock = threading.Lock()
+def is_exact_copy(sha, keeper, rel_path):
+    """True if both paths are still in the library as two separate files with this hash.
+    Checked right before each delete, because the library can change after the scan.
+    """
+    try:
+        files = []
+        for path in (keeper, rel_path):
+            if path not in tags or path_sha256(path) != sha:
+                return False
+            files.append(find_existing_file(path) or "")
+        return os.path.getsize(files[0]) == os.path.getsize(files[1]) and not os.path.samefile(*files)
+    except OSError:
+        return False
 def delete_all_exact_duplicates(compute_hashes=True, hash_scan_limit=None):
     """Move all byte-for-byte exact duplicate copies to Trash, keeping one per group."""
-    global faiss_index, faiss_keys
-    # Hold job_lock across the full plan→execute cycle so a concurrent sync job
-    # cannot download or move files between the duplicate scan and the delete.
-    with job_lock:
-        return _delete_all_exact_duplicates_locked(compute_hashes, hash_scan_limit)
-
-def _delete_all_exact_duplicates_locked(compute_hashes=True, hash_scan_limit=None):
-    """Inner implementation — must be called with job_lock held."""
-    global faiss_index, faiss_keys
     try:
         limit = int(hash_scan_limit if hash_scan_limit is not None else len(tags))
     except Exception:
         limit = len(tags)
     limit = max(0, min(limit, max(len(tags), 1)))
-    report = build_duplicate_report(bool(compute_hashes), limit)
-    exact_groups = report.get("exact_groups", []) or []
-    targets = []
-    keepers = []
-    planned_groups = []
-    keeper_hashes = set()
-    estimated_reclaimable = 0
-    for group in exact_groups:
-        items = [item for item in (group.get("items") or []) if item.get("path")]
-        if len(items) < 2:
-            continue
-        keeper = choose_exact_duplicate_keeper(items)
-        if not keeper:
-            continue
-        keeper_path = keeper.get("path")
-        delete_items = [item for item in items if item.get("path") and item.get("path") != keeper_path]
-        delete_paths = [item.get("path") for item in delete_items]
-        if not delete_paths:
-            continue
-        targets.extend(delete_paths)
-        keepers.append(keeper_path)
-        sha = str(group.get("key") or "").strip()
-        if sha:
-            keeper_hashes.add(sha)
-        try:
-            estimated_reclaimable += sum(int(item.get("size") or 0) for item in delete_items)
-        except Exception:
-            pass
-        planned_groups.append({
-            "group_id": group.get("id"),
-            "hash": sha,
-            "kept": keeper_path,
-            "deleted": delete_paths,
-            "deleted_count": len(delete_paths),
-            "reclaimable_size": sum(int(item.get("size") or 0) for item in delete_items),
-            "reclaimable_size_human": format_bytes(sum(int(item.get("size") or 0) for item in delete_items)),
-        })
-    # De-duplicate paths while preserving order. A path should only be trashed once.
-    seen = set()
-    unique_targets = []
-    for path in targets:
-        if path and path not in seen:
-            seen.add(path)
-            unique_targets.append(path)
-    result = bulk_delete_paths(unique_targets) if unique_targets else {"deleted": 0, "failed": []}
-    # Preserve exact hashes for the remaining keeper copies. soft_delete_indexed_file()
-    # removes a hash from state_hashes when it moves a duplicate to Trash; for exact
-    # duplicate groups, at least one active file with that same hash remains.
-    for sha in keeper_hashes:
-        state_hashes.add(sha)
-    if keeper_hashes:
-        save_state()
-    refreshed = build_duplicate_report(False, 0)
+    with duplicate_delete_lock:
+        report = build_duplicate_report(bool(compute_hashes), limit)
+        exact_groups = report.get("exact_groups", []) or []
+        keepers, deleted_paths, failed, skipped, groups = [], [], [], [], []
+        reclaimed = 0
+        for group in exact_groups:
+            items = [item for item in (group.get("items") or []) if item.get("path")]
+            keeper = choose_exact_duplicate_keeper(items)
+            if len(items) < 2 or not keeper:
+                continue
+            sha, keeper_path = group["key"], keeper["path"]
+            deleted, size = [], 0
+            for item in items:
+                path = item["path"]
+                if path == keeper_path:
+                    continue
+                if not is_exact_copy(sha, keeper_path, path):
+                    skipped.append(path)
+                    continue
+                result = bulk_delete_paths([path])
+                # The delete forgets the hash, but the kept copy still has it.
+                state_hashes.add(sha)
+                if result["failed"]:
+                    failed.extend(result["failed"])
+                    continue
+                deleted.append(path)
+                size += int(item.get("size") or 0)
+            if not deleted:
+                continue
+            keepers.append(keeper_path)
+            deleted_paths.extend(deleted)
+            reclaimed += size
+            groups.append({
+                "group_id": group.get("id"),
+                "hash": sha,
+                "kept": keeper_path,
+                "deleted": deleted,
+                "deleted_count": len(deleted),
+                "reclaimable_size": size,
+                "reclaimable_size_human": format_bytes(size),
+            })
+        if groups or failed:
+            save_state()
+        if skipped:
+            logger.warning("Duplicate cleanup skipped %d files that changed after the scan", len(skipped))
+        refreshed = build_duplicate_report(False, 0)
     return {
         "ok": True,
         "generated_at": now_stamp(),
-        "groups_processed": len(planned_groups),
+        "groups_processed": len(groups),
         "keepers": keepers,
-        "deleted_paths": unique_targets,
-        "deleted": int(result.get("deleted") or 0),
-        "failed": result.get("failed", []),
-        "failed_count": len(result.get("failed", []) or []),
-        "estimated_reclaimable_size": estimated_reclaimable,
-        "estimated_reclaimable_size_human": format_bytes(estimated_reclaimable),
+        "deleted_paths": deleted_paths,
+        "deleted": len(deleted_paths),
+        "failed": failed,
+        "failed_count": len(failed),
+        "skipped": skipped,
+        "estimated_reclaimable_size": reclaimed,
+        "estimated_reclaimable_size_human": format_bytes(reclaimed),
         "hashes_scanned": report.get("hashes_scanned", 0),
         "missing_hashes": report.get("missing_hashes", 0),
         "before_exact_group_count": len(exact_groups),
         "after_exact_group_count": refreshed.get("exact_group_count", 0),
         "remaining_possible_group_count": refreshed.get("possible_group_count", 0),
-        "groups": planned_groups,
+        "groups": groups,
     }
 # ================= BUNDLE 3: CLEANUP / REVIEW / DUPLICATE INTELLIGENCE HELPERS =================
 def score_map_confidence(score_map):

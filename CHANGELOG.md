@@ -64,6 +64,8 @@
 - **Security fix: restoring a backup no longer removes entries from the audit log.** The log went back to the time of the backup, so a restore could hide what was done since then. Now the entries of both are kept, and the entry about the restore names the backup.
   - Fixed as well: a backup with a damaged database replaced the working one before the error was noticed. Now nothing changes.
 - **Changes to the sign-in settings are now in the audit log.** It names the LDAP and single sign-on settings that changed, without passwords or secrets. Syncing a user from LDAP is logged too.
+- **Fixed: deleting all exact duplicates could stop the whole server until it was done.** Every page and running download waited while it scanned the library. They now continue.
+  - Right before each delete, TeleSaved checks that the copy it keeps is still there. If something changed since the scan, it skips that file and lists it under `skipped`.
 - **Fixed: the setup wizard's fields are lined up under their labels.** They ran into each other on one line.
 - **Tests:** every security claim in this changelog is now listed in `docs/SECURITY_TESTS.md` with the test that fails if it stops being true. Claims without a test got one, including LDAP sign-in, the audit log and backup downloads.
 

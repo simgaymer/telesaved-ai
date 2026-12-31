@@ -101,7 +101,7 @@ Labels legacy tag assignments that predate v4.5.0 as AI-decided, so corrections 
 
 - Exact duplicates are SHA256 byte-for-byte matches.
 - Possible duplicates use size/duration and optional visual similarity signals.
-- Delete All Exact Duplicates keeps one copy per exact duplicate group and moves extras to Trash.
+- Delete All Exact Duplicates keeps one copy per exact duplicate group and moves extras to Trash. You can keep using TeleSaved meanwhile: files that change during the scan are skipped.
 
 ## Audio Intelligence
 
