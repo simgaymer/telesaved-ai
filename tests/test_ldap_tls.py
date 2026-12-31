@@ -85,8 +85,10 @@ class LdapServer:
             pass  # the client refused the certificate and hung up
 
     def close(self):
-        self.listener.close()
+        # If no client came, accept() still waits, and on Linux closing the listener wouldn't end it.
+        socket.create_connection(("127.0.0.1", self.port), timeout=5).close()
         self.thread.join(5)
+        self.listener.close()
         assert not self.thread.is_alive()
 
 
