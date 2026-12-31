@@ -3268,6 +3268,7 @@ def create_metadata_backup(label="manual"):
     backup_path = safe_join(BACKUP_PATH, filename)
     # Flush current in-memory state first.
     save_state()
+    _state.write_due_snapshot()
     save_settings()
     save_feedback()
     save_trash_index()
@@ -5496,8 +5497,8 @@ async def reprocess_all_files_job():
                 logger.exception("Bulk reprocess failed for %s", rel_path)
             bulk_job["processed"] += 1
             update_job(job_id, processed=bulk_job["processed"], errors=bulk_job["errors"], current=rel_path)
-        faiss_index, faiss_keys = build_faiss_index()
-        _persist_faiss_index(faiss_index, faiss_keys)
+        faiss_index, faiss_keys = await asyncio.to_thread(build_faiss_index)
+        await asyncio.to_thread(_persist_faiss_index, faiss_index, faiss_keys)
         bulk_job["status"] = "complete"
         bulk_job["finished_at"] = datetime.now().isoformat(timespec="seconds")
         finish_job(job_id, "complete", "Reprocess complete")
@@ -5539,8 +5540,8 @@ async def reprocess_selected_files_job(paths):
                 logger.exception("Selected reprocess failed for %s", rel_path)
             bulk_job["processed"] += 1
         if bulk_job.get("status") != "cancelled":
-            faiss_index, faiss_keys = build_faiss_index()
-            _persist_faiss_index(faiss_index, faiss_keys)
+            faiss_index, faiss_keys = await asyncio.to_thread(build_faiss_index)
+            await asyncio.to_thread(_persist_faiss_index, faiss_index, faiss_keys)
             bulk_job["status"] = "complete"
     finally:
         bulk_job["running"] = False
@@ -7127,7 +7128,7 @@ async def api_tags_delete(request):
                 changed = True
             if changed:
                 removed_from += 1
-        save_state()
+        await asyncio.to_thread(save_state)
         save_feedback()
     refresh_tag_globals()
     if had_prompts:
@@ -9058,7 +9059,7 @@ async def api_item_watch_later(request):
         meta["watch_later_added_at"] = now_stamp()
     else:
         meta.pop("watch_later_added_at", None)
-    save_state()
+    await asyncio.to_thread(save_state)
     return web.json_response({"ok": True, "path": rel_path, **watch_state_for_path(rel_path)})
 @routes.post("/api/item/{path:.*}/playback")
 async def api_item_playback(request):
@@ -9087,7 +9088,7 @@ async def api_item_playback(request):
     if duration > 0 and playback_percent(position, duration) >= 95.0:
         meta["watched"] = True
         meta["watched_at"] = now_stamp()
-    save_state()
+    await asyncio.to_thread(save_state)
     return web.json_response({"ok": True, "path": rel_path, **watch_state_for_path(rel_path)})
 @routes.post("/api/item/{path:.*}/watched")
 async def api_item_watched(request):
@@ -9112,7 +9113,7 @@ async def api_item_watched(request):
             pass
     else:
         meta.pop("watched_at", None)
-    save_state()
+    await asyncio.to_thread(save_state)
     return web.json_response({"ok": True, "path": rel_path, **watch_state_for_path(rel_path)})
 @routes.get("/api/item/{path:.*}/scenes")
 async def api_item_scenes_get(request):
@@ -9252,7 +9253,7 @@ async def api_item_notes_save(request):
     notes = str(data.get("notes") or "")[:10000]
     metadata_store.setdefault(rel_path, {})["notes"] = notes
     metadata_store.setdefault(rel_path, {})["notes_updated_at"] = datetime.now().isoformat(timespec="seconds")
-    save_state()
+    await asyncio.to_thread(save_state)
     return web.json_response({"ok": True, "notes": notes})
 @routes.post("/api/item/{path:.*}/personal")
 async def api_item_personal_save(request):
@@ -9278,7 +9279,7 @@ async def api_item_personal_save(request):
             state_name = "unreviewed"
         meta["personal_state"] = state_name
     meta["personal_updated_at"] = now_stamp()
-    save_state()
+    await asyncio.to_thread(save_state)
     return web.json_response({"ok": True, "path": rel_path, **personal_state_for_path(rel_path)})
 @routes.get("/api/item/{path:.*}/similar")
 async def api_item_similar(request):
@@ -9328,7 +9329,7 @@ async def api_item_tags_save(request):
     original_tags = list(tags.get(rel_path, []))
     set_manual_override(rel_path, selected, original_tags)
     if resolve_rule_review_flags(rel_path):
-        save_state()
+        await asyncio.to_thread(save_state)
     record_tag_change_labels(rel_path, original_tags, selected)
     return web.json_response({"ok": True})
 @routes.post("/api/item/{path:.*}/tags/clear")
@@ -9471,7 +9472,7 @@ async def api_review_accept(request):
     review_skip_map().pop(rel_path, None)
     save_feedback()
     if resolve_rule_review_flags(rel_path):
-        save_state()
+        await asyncio.to_thread(save_state)
     return web.json_response({"ok": True, "path": rel_path, "tags": current})
 @routes.post("/api/review/{path:.*}/skip")
 async def api_review_skip(request):
@@ -9772,7 +9773,7 @@ async def api_item_audio_transcript_save(request):
     audio["transcript_script"] = transcript_script_from_segments(segments, audio["transcript_text"])
     # Persist to SQLite immediately
     try:
-        persist_state_to_sqlite(state_ids, state_hashes, tags, scores_store, embeddings_store, metadata_store)
+        await asyncio.to_thread(save_state)
     except Exception:
         logger.exception("Failed to persist transcript edits for %s", rel_path)
         return web.json_response({"ok": False, "error": "Transcript updated in memory but failed to persist to database"}, status=500)
@@ -9969,6 +9970,14 @@ def create_web_app():
     app.on_response_prepare.append(add_security_headers)
     app.add_routes(routes)
     return app
+async def state_snapshot_worker(interval=3600):
+    """Keep state.json, the readable copy of the library, at most about an hour behind the database."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(_state.write_due_snapshot)
+        except Exception:
+            logger.warning("Could not write %s", STATE_FILE, exc_info=True)
 async def main():
     ensure_directory(get_download_directory())
     ensure_directory(PREVIEW_PATH)
@@ -9980,6 +9989,7 @@ async def main():
     asyncio.create_task(periodic_missing_index_sweep())
     asyncio.create_task(job_worker_loop())
     asyncio.create_task(playback_copy_worker())
+    asyncio.create_task(state_snapshot_worker())
     asyncio.create_task(_connectivity_poller())
     logger.info("Current download directory: %s", get_download_directory())
     logger.info("Current auto-refresh setting: %s", get_auto_refresh())

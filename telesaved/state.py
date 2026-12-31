@@ -20,6 +20,7 @@
 # app.py creates module-level aliases pointing at these objects so all
 # 390+ existing call sites continue to work without modification.
 
+import hashlib
 import json
 import logging
 import os
@@ -329,12 +330,18 @@ def load_state_from_sqlite(default_state=None):
             scores_out = {}
             embeddings_out = {}
             metadata_out = {}
+            rows = {}
             for row in conn.execute("SELECT path, tags_json, scores_json, embedding_json, metadata_json FROM videos ORDER BY path"):
                 path = row["path"]
                 tags_out[path] = sqlite_json_load(row["tags_json"], [])
                 scores_out[path] = sqlite_json_load(row["scores_json"], {})
                 embeddings_out[path] = sqlite_json_load(row["embedding_json"], [])
                 metadata_out[path] = sqlite_json_load(row["metadata_json"], {})
+                rows[path] = (_digest(row["tags_json"], row["scores_json"], row["metadata_json"]),
+                              embeddings_out[path], _digest(row["embedding_json"]))
+            with _save_lock:
+                _saved.db_file, _saved.rows = _cfg["DB_FILE"], rows
+                _saved.ids, _saved.hashes = set(ids), set(hashes)
             return {
                 "ids": ids,
                 "hashes": hashes,
@@ -348,74 +355,131 @@ def load_state_from_sqlite(default_state=None):
         return default_state
 
 
+class _SavedState:
+    """What the database already holds, so a save writes only what changed.
+
+    `rows` is {path: (digest of the small columns, embedding object, digest of its JSON)}. Embeddings are
+    replaced, never changed in place, so the same object means the same content and its long JSON
+    isn't built again. Filled by load_state_from_sqlite, updated after each commit, guarded by _save_lock.
+    """
+
+    def __init__(self):
+        self.forget()
+
+    def forget(self):
+        self.db_file = None
+        self.rows = {}
+        self.ids = None
+        self.hashes = None
+
+
+_saved = _SavedState()
+# One save at a time, each with the newest state. Always taken before sqlite_lock, never after.
+_save_lock = Lock()
+_snapshot_lock = Lock()
+_snapshot_due = False
+
+
+def _digest(*texts):
+    h = hashlib.blake2b(digest_size=16)
+    for text in texts:
+        h.update((text or "").encode("utf-8", "surrogatepass") + b"\0")
+    return h.digest()
+
+
+def _save_set(conn, table, items, before, row, columns):
+    """Bring a one-value-per-row table up to date; only additions when nothing was removed."""
+    if before is None or before - items:
+        conn.execute(f"DELETE FROM {table}")
+        before = set()
+    marks = ", ".join("?" for _ in columns)
+    conn.executemany(f"INSERT OR REPLACE INTO {table}({', '.join(columns)}) VALUES ({marks})",
+                     [row(item) for item in items - before])
+
+
 def persist_state_to_sqlite(ids, hashes, tag_map, score_map, embedding_map, metadata_map):
     """Persist the in-memory library index to SQLite transactionally.
 
-    The videos table is upserted, not rewritten: only the six columns owned by the
-    in-memory maps are set, so per-row columns written elsewhere (ai_signals,
-    audio_language) survive. Rows whose path is no longer in tag_map are deleted.
+    Only new and changed videos are written. Only the six columns owned by the in-memory maps are
+    set, so per-row columns written elsewhere (ai_signals, audio_language) survive. Rows whose path
+    is no longer in tag_map are deleted.
+
+    Safe to run in a thread while the state changes: it works on copies, which it takes after
+    waiting for its turn, so a save never writes older state over a newer save.
     """
-    updated_at = _cfg["now_stamp"]()
-    with sqlite_lock:
-        with sqlite_connect() as conn:
-            conn.execute("BEGIN")
-            conn.execute("DELETE FROM message_ids")
-            conn.execute("DELETE FROM content_hashes")
-            keep = set(tag_map.keys())
-            stale = [
-                (row["path"],) for row in conn.execute("SELECT path FROM videos")
-                if row["path"] not in keep
-            ]
-            conn.executemany("DELETE FROM videos WHERE path = ?", stale)
-            conn.executemany(
-                "INSERT OR REPLACE INTO message_ids(message_id, value_json) VALUES (?, ?)",
-                [(str(item), json.dumps(item)) for item in ids],
-            )
-            conn.executemany(
-                "INSERT OR REPLACE INTO content_hashes(hash) VALUES (?)",
-                [(str(item),) for item in hashes if str(item)],
-            )
-            rows = []
-            for path in sorted(tag_map.keys()):
-                rows.append((
-                    path,
-                    json.dumps(tag_map.get(path, [])),
-                    json.dumps(score_map.get(path, {})),
-                    json.dumps(embedding_map.get(path, [])),
-                    json.dumps(metadata_map.get(path, {})),
-                    updated_at,
-                ))
-            # Not INSERT OR REPLACE: REPLACE deletes the old row, so unlisted columns reset to NULL.
-            conn.executemany(
-                """
-                INSERT INTO videos(path, tags_json, scores_json, embedding_json, metadata_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(path) DO UPDATE SET
-                    tags_json = excluded.tags_json,
-                    scores_json = excluded.scores_json,
-                    embedding_json = excluded.embedding_json,
-                    metadata_json = excluded.metadata_json,
-                    updated_at = excluded.updated_at
-                """,
-                rows,
-            )
-            # Per-row values saved before the video's row existed (see _save_row_column).
-            flushed = [p for p in _pending_row_columns if p in keep]
+    with _save_lock:
+        if _saved.db_file != _cfg["DB_FILE"]:
+            _saved.forget()
+        ids, hashes = set(ids), {str(item) for item in set(hashes) if str(item)}
+        tag_map, score_map = dict(tag_map), dict(score_map)
+        embedding_map, metadata_map = dict(embedding_map), dict(metadata_map)
+        updated_at = _cfg["now_stamp"]()
+        small_only, full, rows = [], [], {}
+        for path in sorted(tag_map):
+            small = (json.dumps(tag_map[path]), json.dumps(score_map.get(path, {})),
+                     json.dumps(metadata_map.get(path, {})))
+            digest = _digest(*small)
+            embedding = embedding_map.get(path, [])
+            old = _saved.rows.get(path)
+            if old and old[1] is embedding:
+                embedding_json, embedding_digest = None, old[2]
+            else:
+                embedding_json = json.dumps(embedding)
+                embedding_digest = _digest(embedding_json)
+            rows[path] = (digest, embedding, embedding_digest)
+            if old is None or old[2] != embedding_digest:
+                full.append((path, *small, embedding_json, updated_at))
+            elif old[0] != digest:
+                small_only.append((*small, updated_at, path))
+        with sqlite_lock:
+            with closing(sqlite_connect()) as conn, conn:
+                conn.execute("BEGIN")
+                _save_set(conn, "message_ids", ids, _saved.ids,
+                          lambda item: (str(item), json.dumps(item)), ("message_id", "value_json"))
+                _save_set(conn, "content_hashes", hashes, _saved.hashes, lambda item: (item,), ("hash",))
+                in_db = {row["path"] for row in conn.execute("SELECT path FROM videos")}
+                conn.executemany("DELETE FROM videos WHERE path = ?", [(path,) for path in in_db - rows.keys()])
+                # Rows that something else removed from the database are written again.
+                known = {row[0] for row in full}
+                full += [(path, json.dumps(tag_map[path]), json.dumps(score_map.get(path, {})),
+                          json.dumps(metadata_map.get(path, {})), json.dumps(embedding_map.get(path, [])), updated_at)
+                         for path in rows.keys() - in_db - known]
+                conn.executemany(
+                    "UPDATE videos SET tags_json = ?, scores_json = ?, metadata_json = ?, updated_at = ? WHERE path = ?",
+                    small_only,
+                )
+                # Not INSERT OR REPLACE: REPLACE deletes the old row, so unlisted columns reset to NULL.
+                conn.executemany(
+                    """
+                    INSERT INTO videos(path, tags_json, scores_json, metadata_json, embedding_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(path) DO UPDATE SET
+                        tags_json = excluded.tags_json,
+                        scores_json = excluded.scores_json,
+                        embedding_json = excluded.embedding_json,
+                        metadata_json = excluded.metadata_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    full,
+                )
+                # Per-row values saved before the video's row existed (see _save_row_column).
+                flushed = [p for p in _pending_row_columns if p in rows]
+                for path in flushed:
+                    for column, value in _pending_row_columns[path].items():
+                        conn.execute(f"UPDATE videos SET {column} = ? WHERE path = ?", (value, path))
+                conn.execute("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)", ("updated_at",
+                updated_at))
+                conn.execute("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)", ("backend", "sqlite"))
             for path in flushed:
-                for column, value in _pending_row_columns[path].items():
-                    conn.execute(f"UPDATE videos SET {column} = ? WHERE path = ?", (value, path))
-            conn.execute("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)", ("updated_at",
-            updated_at))
-            conn.execute("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)", ("backend", "sqlite"))
-            conn.commit()
-        for path in flushed:
-            _pending_row_columns.pop(path, None)
+                _pending_row_columns.pop(path, None)
+        _saved.db_file, _saved.rows, _saved.ids, _saved.hashes = _cfg["DB_FILE"], rows, ids, hashes
 
 
 def save_state():
-    """Persist the current in-memory state to SQLite and write the legacy JSON snapshot."""
+    """Persist the current in-memory state to SQLite. The JSON copy follows later: write_due_snapshot."""
+    global _snapshot_due
     persist_state_to_sqlite(state_ids, state_hashes, tags, scores_store, embeddings_store, metadata_store)
-    write_legacy_state_snapshot(state_ids, state_hashes, tags, scores_store, embeddings_store, metadata_store)
+    _snapshot_due = True
 
 
 # {path: {column: value}} for per-row columns saved before the video's row existed.
@@ -738,21 +802,44 @@ def set_proposal_status(decisions, decided_by, decided_at):
 
 
 def write_legacy_state_snapshot(ids, hashes, tag_map, score_map, embedding_map, metadata_map):
-    """Write a JSON snapshot for backups, diagnostics, and rollback tools."""
-    _cfg["save_json"](
-        _cfg["STATE_FILE"],
-        {
-            "backend": "sqlite",
-            "database_file": _cfg["DB_FILE"],
-            "snapshot_created_at": _cfg["now_stamp"](),
-            "ids": list(ids),
-            "hashes": list(hashes),
-            "tags": tag_map,
-            "scores": score_map,
-            "embeddings": embedding_map,
-            "metadata": metadata_map,
-        }
-    )
+    """Write a JSON snapshot for backups, diagnostics, and rollback tools.
+
+    One entry at a time: turning a large library into one string would stop every other thread meanwhile.
+    """
+    path = _cfg["STATE_FILE"]
+    head = {"backend": "sqlite", "database_file": _cfg["DB_FILE"], "snapshot_created_at": _cfg["now_stamp"](),
+            "ids": list(ids), "hashes": list(hashes)}
+    maps = {"tags": dict(tag_map), "scores": dict(score_map), "embeddings": dict(embedding_map),
+            "metadata": dict(metadata_map)}
+    with _snapshot_lock:
+        _cfg["ensure_directory"](os.path.dirname(path))
+        tmp_path = f"{path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(head)[:-1])
+            for name, values in maps.items():
+                f.write(f',\n"{name}": {{')
+                for i, (key, value) in enumerate(values.items()):
+                    f.write((",\n" if i else "\n") + json.dumps(str(key)) + ": " + json.dumps(value))
+                f.write("}")
+            f.write("}\n")
+        os.replace(tmp_path, path)
+
+
+def write_due_snapshot():
+    """Bring state.json up to date if the library was saved since the last time. Returns True if written.
+
+    Far slower than a save on a large library, so it runs hourly in a thread and before a backup.
+    """
+    global _snapshot_due
+    if not _snapshot_due:
+        return False
+    _snapshot_due = False
+    try:
+        write_legacy_state_snapshot(state_ids, state_hashes, tags, scores_store, embeddings_store, metadata_store)
+    except BaseException:
+        _snapshot_due = True
+        raise
+    return True
 
 
 def sqlite_backend_info():
@@ -904,7 +991,7 @@ def replace_database(path):
     def entries(conn):
         return [tuple(row) for row in conn.execute("SELECT created_at, actor, action, detail FROM audit_log ORDER BY id")]
 
-    with sqlite_lock, closing(sqlite3.connect(path)) as new, closing(sqlite_connect()) as current:
+    with _save_lock, sqlite_lock, closing(sqlite3.connect(path)) as new, closing(sqlite_connect()) as current:
         new.execute("PRAGMA journal_mode=DELETE")
         new.execute(AUDIT_LOG_TABLE)
         log = entries(current)
@@ -914,6 +1001,7 @@ def replace_database(path):
         new.execute("DELETE FROM audit_log")
         new.executemany("INSERT INTO audit_log (created_at, actor, action, detail) VALUES (?, ?, ?, ?)", log)
         new.commit()
+        _saved.forget()
         new.backup(current)
 
 
