@@ -45,6 +45,11 @@
 - **Security fix: a new password now signs that user out everywhere.** Before, changing a password left every open session signed in, including one that someone else had taken over. If you change your own password, only the browser you do it in stays signed in.
   - The user's PIN unlocks on other devices end too.
   - Disabling or deleting a user now ends their sessions at once. Before, an old session could work again after you enabled the account, or created a new one with the same name.
+- **New: change passwords in the web interface.** Before, only administrators could change an existing password, and only through the API.
+  - Everyone with a local account can change their own with **Change password** in the sidebar. It asks for the current password, and wrong ones count towards the sign-in limits.
+  - Administrators can set a new one for a local user with **Set password** under **Administration → Users & Groups**.
+  - Both are written to the audit log, without the password. Neither works while TeleSaved is locked with the PIN.
+  - LDAP and single sign-on users change their password where it is kept. The API now refuses to set one for them; before, it saved a password that never worked.
 - **Security fix: TeleSaved now checks the LDAP server's certificate.** With an `ldaps://` address, the connection was encrypted, but TeleSaved accepted any certificate. Someone on the network between the two servers could pose as the LDAP server and read passwords. This affects every version with LDAP sign-in, 4.4.1 and later.
   - **What to do:** if your LDAP server's certificate comes from your own certificate authority, or is self-signed, set `ca_file` in the LDAP settings (see `docs/USER_MANAGEMENT.md`). Until you do, LDAP users can't sign in. Local accounts still can.
   - The server address must be a name that is in the certificate, not an IP address.

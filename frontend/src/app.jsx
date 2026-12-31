@@ -44,7 +44,8 @@ import { createRoot } from "react-dom/client";
   const LEGAL = "TeleSaved AI is a personal media archiving tool. Compliance with all applicable laws governing the downloading, possession, and use of content — including copyright, obscenity, and any other relevant statutes in your jurisdiction — is solely the responsibility of the user.";
 
   /* ─────────── Sidebar ─────────── */
-  function Sidebar({ view, setView, adminTab, setAdminTab, currentUser, onLogout, onLock, permissions }) {
+  function Sidebar({ view, setView, adminTab, setAdminTab, currentUser, localUsername, onLogout, onLock, onToast, permissions }) {
+    const [changingPassword, setChangingPassword] = useState(false);
     const canManageSecurity = (permissions || []).some(p => p === "*" || p === "security.manage");
     const nav = (v, icon, label) => (
       <button className={`nav-item ${view === v ? "active" : ""}`} onClick={() => setView(v)}>
@@ -60,7 +61,17 @@ import { createRoot } from "react-dom/client";
         <span className="ni">{icon}</span>{label}
       </button>
     );
-    return (
+    return (<>
+      {/* Not inside .sidebar: the page's top bar would cover it. */}
+      {changingPassword && (
+        <PasswordModal title="Change your password" username={localUsername} askCurrent
+          note="This signs you out on all your other devices."
+          onSave={async (current, next) => {
+            await api("/api/auth/password", { method: "POST", body: JSON.stringify({ current_password: current, new_password: next }) });
+            onToast("Password changed");
+          }}
+          onClose={() => setChangingPassword(false)} />
+      )}
       <div className="sidebar">
         <div className="brand">
           <div className="brand-badge">T</div>
@@ -99,6 +110,11 @@ import { createRoot } from "react-dom/client";
           <a className="nav-item" href="https://github.com/simgaymer/telesaved-ai/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer" style={{fontSize:12,color:"var(--muted)"}}>
             <span className="ni">📋</span>What's new in v5.2.2
           </a>
+          {localUsername && (
+            <button className="nav-item" onClick={() => setChangingPassword(true)}>
+              <span className="ni">🔑</span>Change password
+            </button>
+          )}
           {onLock && (
             <button className="nav-item" onClick={onLock}>
               <span className="ni">🔒</span>Lock
@@ -109,7 +125,7 @@ import { createRoot } from "react-dom/client";
           </button>
         </div>
       </div>
-    );
+    </>);
   }
 
   /* ─────────── Pagination ─────────── */
@@ -573,6 +589,49 @@ import { createRoot } from "react-dom/client";
             </div>
           )}
         </div>
+      </div>
+    );
+  }
+
+  /* ─────────── PasswordModal ─────────── */
+  function PasswordModal({ title, note, username, askCurrent, onSave, onClose }) {
+    const [current, setCurrent] = useState("");
+    const [next, setNext] = useState("");
+    const [repeat, setRepeat] = useState("");
+    const [err, setErr] = useState("");
+    const [saving, setSaving] = useState(false);
+    async function submit(e) {
+      e.preventDefault();
+      if (next !== repeat) { setErr("The two new passwords don't match"); return; }
+      setErr(""); setSaving(true);
+      try { await onSave(current, next); }
+      catch (e2) { setErr(e2.message); setSaving(false); return; }
+      onClose();
+    }
+    return (
+      <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.6)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:9000}}>
+        <form className="login-card" role="dialog" aria-modal="true" aria-label={title} onSubmit={submit}>
+          <div style={{fontWeight:800,fontSize:18,marginBottom:6}}>{title}</div>
+          <div style={{fontSize:13,color:"var(--muted)"}}>{note}</div>
+          {/* Tells password managers which account this is. */}
+          <input type="text" autoComplete="username" value={username} readOnly hidden />
+          {askCurrent && <>
+            <label className="field-label" htmlFor="password-current">Current password</label>
+            <input id="password-current" className="field" type="password" autoComplete="current-password" autoFocus
+              value={current} onChange={e => setCurrent(e.target.value)} />
+          </>}
+          <label className="field-label" htmlFor="password-new">New password (at least 8 characters)</label>
+          <input id="password-new" className="field" type="password" autoComplete="new-password" autoFocus={!askCurrent}
+            value={next} onChange={e => setNext(e.target.value)} />
+          <label className="field-label" htmlFor="password-repeat">Repeat the new password</label>
+          <input id="password-repeat" className="field" type="password" autoComplete="new-password"
+            value={repeat} onChange={e => setRepeat(e.target.value)} />
+          {err && <div className="form-error" style={{marginTop:8}} role="alert">{err}</div>}
+          <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:20}}>
+            <button className="btn btn-secondary" type="button" onClick={onClose}>Cancel</button>
+            <button className="btn btn-primary" type="submit" disabled={saving || (askCurrent && !current) || !next || !repeat}>Save password</button>
+          </div>
+        </form>
       </div>
     );
   }
@@ -3500,6 +3559,7 @@ import { createRoot } from "react-dom/client";
     const [creating, setCreating] = useState(false);
     const [form, setForm] = useState({ username: "", password: "", role: "viewer" });
     const [deleteUserId, setDeleteUserId] = useState(null);
+    const [passwordUserId, setPasswordUserId] = useState(null);
     const setF = (k, v) => setForm(f => ({...f, [k]: v}));
     async function load() {
       setLoading(true);
@@ -3535,6 +3595,15 @@ import { createRoot } from "react-dom/client";
     return (
       <div style={{padding:24}}>
         {deleteUserId && <ConfirmModal message="Delete this user?" onConfirm={() => del(deleteUserId)} onCancel={() => setDeleteUserId(null)} />}
+        {passwordUserId && (
+          <PasswordModal title={`Set a password for ${passwordUserId}`} username={passwordUserId}
+            note="This signs them out on all their devices. Give them the new password yourself: TeleSaved doesn't send it."
+            onSave={async (_, password) => {
+              await api(`/api/auth/users/${encodeURIComponent(passwordUserId)}`, { method: "PUT", body: JSON.stringify({ password }) });
+              onToast(`New password set for ${passwordUserId}`);
+            }}
+            onClose={() => setPasswordUserId(null)} />
+        )}
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16}}>
           <div style={{fontWeight:700,fontSize:18}}>👥 Users & Groups</div>
           <button className="btn btn-primary btn-sm" onClick={() => setCreating(c => !c)}>+ Add User</button>
@@ -3566,6 +3635,9 @@ import { createRoot } from "react-dom/client";
               <div style={{fontWeight:600}}>{u.username}</div>
               <div style={{fontSize:12,color:"var(--muted)"}}>{u.role || u.group} {u.active === false ? "· disabled" : ""}</div>
             </div>
+            {u.auth_backend === "local" && (
+              <button className="btn btn-secondary btn-sm" onClick={() => setPasswordUserId(u.id || u.username)}>Set password</button>
+            )}
             <button className="btn btn-secondary btn-sm" onClick={() => setDisabled(u.id || u.username, u.active !== false)}>{u.active !== false ? "Disable" : "Enable"}</button>
             <button className="btn btn-danger btn-sm" onClick={() => setDeleteUserId(u.id || u.username)}>Delete</button>
           </div>
@@ -4128,6 +4200,7 @@ import { createRoot } from "react-dom/client";
     const [bootstrapRequired, setBootstrapRequired] = useState(false);
     const [oidcLogin, setOidcLogin] = useState(null);
     const [currentUser, setCurrentUser] = useState(null);
+    const [localUsername, setLocalUsername] = useState(null); // null for LDAP and single sign-on users
     const [permissions, setPermissions] = useState([]);
     const [privacy, setPrivacy] = useState(null);
     const [connectivityStatus, setConnectivityStatus] = useState(null);
@@ -4175,6 +4248,7 @@ import { createRoot } from "react-dom/client";
         if (!auth || auth.bootstrap_required) { setBootstrapRequired(true); setAppState("login"); return; }
         if (!auth.authenticated) { setBootstrapRequired(false); setAppState("login"); return; }
         setCurrentUser((auth.user && (auth.user.display_name || auth.user.username || auth.user.id)) || auth.username || "user");
+        setLocalUsername(auth.user?.auth_backend === "local" ? auth.user.username : null);
         setPermissions(auth.permissions || []);
         const { privacy: lock } = await api("/api/privacy/status");
         setPrivacy(lock);
@@ -4294,7 +4368,7 @@ import { createRoot } from "react-dom/client";
       <div className="app">
         <Sidebar view={view} setView={v => setView(v)}
           adminTab={adminTab} setAdminTab={setAdminTab}
-          currentUser={currentUser} onLogout={handleLogout} onLock={privacy?.enabled ? lock : null} permissions={permissions} />
+          currentUser={currentUser} localUsername={localUsername} onToast={showToast} onLogout={handleLogout} onLock={privacy?.enabled ? lock : null} permissions={permissions} />
         <div className="main">
           <ConnectivityBanner status={connectivityStatus} />
           <Toast message={toast.message} type={toast.type} onDismiss={() => setToast({ message: "", type: "success" })} />

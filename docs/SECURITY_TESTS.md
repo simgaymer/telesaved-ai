@@ -22,6 +22,11 @@ Names are written as `file.test`, without `.py`.
 | Tokens in an address are not accepted | 4.5.7 | `test_security_claims.test_the_unlock_token_is_not_accepted_in_an_address`, `test_security_claims.test_the_sign_in_token_is_not_accepted_in_an_address` |
 | Expired sessions are refused, and their number stays bounded | 4.5.9 | `test_auth_unit.test_expired_session_rejected_and_dropped`, `test_auth_unit.test_session_eviction_cap` |
 | A new password signs that user out everywhere else, and ends their PIN unlocks there | Next | `test_rbac_http.test_a_new_password_signs_the_user_out_everywhere`, `test_rbac_http.test_your_own_new_password_keeps_only_this_session`, `test_privacy_pin.test_a_new_password_ends_the_users_other_unlocks` |
+| Changing your own password needs the current one, and signs you out everywhere else | Next | `test_password_change.test_every_local_user_can_change_their_own_password`, `test_password_change.test_a_refused_change_changes_nothing`, `test_password_change.test_it_needs_a_session` |
+| Wrong current passwords count towards the sign-in limits | Next | `test_password_change.test_wrong_current_passwords_count_as_failed_sign_ins`, `test_password_change.test_failed_sign_ins_count_here_too` |
+| Passwords can't be changed while TeleSaved is locked with the PIN | Next | `test_password_change.test_it_is_closed_while_the_pin_is_locked` |
+| TeleSaved doesn't set passwords for LDAP and single sign-on users | Next | `test_password_change.test_passwords_kept_elsewhere_cannot_be_set` |
+| Password changes are in the audit log, without the password | Next | `test_password_change.test_a_password_change_is_logged_without_the_password` |
 | Sessions of a disabled or deleted user end, and don't come back with the account | Next | `test_rbac_http.test_disabled_user_session_dropped`, `test_rbac_http.test_old_sessions_do_not_come_back_with_the_account` |
 | Expired PIN unlocks are cleaned up | 4.5.9 | `test_security_claims.test_expired_unlocks_are_dropped` |
 | 10 failures for one username from one address block only that pair | 4.5.7, Next | `test_signin_limits.test_limits_are_the_documented_ones`, `test_signin_limits.test_user_is_blocked_from_one_address` |

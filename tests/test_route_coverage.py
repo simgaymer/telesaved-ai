@@ -120,6 +120,8 @@ EXPECTED = {
     ('GET', '/api/auth/oidc/settings'): None,
     ('PUT', '/api/auth/oidc/settings'): None,
     ('POST', '/api/auth/oidc/test'): None,
+    # Everyone signed in; the handler asks for the current password.
+    ('POST', '/api/auth/password'): None,
     ('POST', '/api/auth/source-access'): None,
     ('GET', '/api/auth/status'): None,
     ('POST', '/api/auth/users'): None,
