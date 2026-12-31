@@ -37,6 +37,9 @@
   - The setup page asks for the code. To see it, run `sudo journalctl -u telesaved | grep "Setup code:" | tail -1` on the server. It changes each time TeleSaved restarts, until the first account exists.
   - Servers that already have accounts aren't affected.
   - While there are no accounts, videos and images are closed too. Before, anyone who knew a file's name could open it.
+- **Security fix: the setup page's calls are closed once the first account exists.** Anyone who could reach the server could still use two of them without signing in. One showed the folders TeleSaved uses, and the other made the server connect to Telegram. Now only an administrator can use them.
+  - If setup stopped halfway and the account already exists, sign in with it to continue.
+  - The installation checks (`/api/install/checks`) show the same folders and are now only for administrators too. Before, every signed-in user could read them.
 - **Security fix: disabled LDAP users can no longer sign in.** If you disabled someone in TeleSaved, their next LDAP sign-in worked anyway and enabled the account again. This affects every version with LDAP sign-in, 4.4.1 and later.
   - **What to do:** if you use LDAP, check the list of users after upgrading, and disable again anyone who shouldn't have access.
   - Signing in with another name for the same person, such as an email address, is refused too. Syncing a user from LDAP also leaves a disabled account disabled.

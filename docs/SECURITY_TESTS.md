@@ -13,7 +13,7 @@ Names are written as `file.test`, without `.py`.
 | The first administrator can be created only once, with the code from the server's log | 4.4.0, Next | `test_setup_code.test_no_account_without_the_code`, `test_setup_code.test_the_code_creates_the_account_once`, `test_setup_code.test_no_page_shows_the_code`, `test_setup_code.test_every_start_has_a_new_code` |
 | Without accounts, the API and all media are closed | 4.4.0, Next | `test_rbac_http.test_no_users_requires_bootstrap`, `test_setup_code.test_media_stays_closed_while_there_are_no_accounts` |
 | A damaged `auth.json` never lets a visitor create an administrator, and setup doesn't overwrite it | Next | `test_accounts_file.test_a_damaged_file_is_an_error`, `test_accounts_file.test_the_service_does_not_start_without_its_accounts`, `test_accounts_file.test_setup_does_not_overwrite_damaged_accounts` |
-| Without signing in, nothing but the sign-in and setup pages answers | 4.4.0 | `test_rbac_http.test_unauthenticated_requires_login`, `test_route_coverage.test_public_paths_match_middleware` |
+| Without signing in, nothing but the sign-in page answers, and the setup page until the first account exists | 4.4.0 | `test_rbac_http.test_unauthenticated_requires_login`, `test_route_coverage.test_public_paths_match_middleware` |
 | Passwords are stored salted and hashed | 4.4.0 | `test_auth_unit.test_hash_password_is_salted_pbkdf2` |
 | Local sign-in works, and refuses wrong passwords and disabled users | 4.5.16 | `test_rbac_http.test_login_ok_sets_cookie`, `test_rbac_http.test_login_wrong_password`, `test_rbac_http.test_login_disabled_user_rejected` |
 | The sign-in cookie is `Secure` over HTTPS, also behind a proxy | 4.5.7, 4.5.16 | `test_auth_unit.test_make_auth_response_secure_follows_https`, `test_rbac_http.test_login_behind_tls_proxy_sets_secure_cookie`, `test_rbac_http.test_bootstrap_behind_tls_proxy_sets_secure_cookie`, `test_oidc.test_callback_cookie_is_secure_behind_tls_proxy` |
@@ -103,6 +103,7 @@ Names are written as `file.test`, without `.py`.
 
 | Claim | Since | Test |
 | --- | --- | --- |
+| Once an account exists, only an administrator can use the setup page's calls and the installation checks | Next | `test_setup_save.test_with_an_account_only_an_admin_uses_the_setup_calls` |
 | Only an administrator can save the setup page | 5.2.2 | `test_setup_save.test_only_an_admin_saves_the_settings` |
 | `bind_host` limits the addresses, and a mistake never opens more | Next | `test_listen.test_answers_only_on_the_chosen_address`, `test_listen.test_no_usable_address_stops_the_start`, `test_listen.test_a_typing_mistake_in_config_json_does_not_open_every_address` |
 | The listed administrator actions are in the audit log, without passwords | 4.5.11 | `test_security_claims.test_admin_actions_are_in_the_audit_log` |

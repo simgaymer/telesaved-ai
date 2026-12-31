@@ -27,7 +27,7 @@ PERMISSION_TABLE = [
     ("POST", "/api/auth/users", None),
     ("DELETE", "/api/auth/groups/Custom", None),
     ("POST", "/api/setup/save", "system.admin"),
-    ("GET", "/api/setup/status", "library.view"),
+    ("GET", "/api/setup/status", "system.admin"),
     ("GET", "/api/admin/stats", "system.admin"),
     ("POST", "/api/admin/settings", "system.admin"),
     ("GET", "/api/admin/audit-log", "system.admin"),

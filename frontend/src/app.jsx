@@ -4241,7 +4241,11 @@ import { createRoot } from "react-dom/client";
       try {
         const health = await api("/api/health");
         if (health && health.restart_required) { setAppState("restart"); return; }
-        if (health && health.setup_required) { setAppState("setup"); return; }
+        if (health && health.setup_required) {
+          // With an account from an unfinished attempt, only an admin may use the setup calls: sign in first.
+          const { bootstrap_required, authenticated } = await api("/api/auth/status");
+          if (bootstrap_required || authenticated) { setAppState("setup"); return; }
+        }
         setConnectivityStatus(health?.connectivity_status || null);
         const auth = await api("/api/auth/status");
         setOidcLogin((auth && auth.oidc) || null);
