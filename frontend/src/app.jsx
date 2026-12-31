@@ -75,7 +75,7 @@ import { createRoot } from "react-dom/client";
       <div className="sidebar">
         <div className="brand">
           <div className="brand-badge">T</div>
-          <div><div className="brand-name">TeleSaved AI</div><div className="brand-ver">v5.2.2</div></div>
+          <div><div className="brand-name">TeleSaved AI</div><div className="brand-ver">v5.3.0</div></div>
         </div>
 
         <div className="nav-section">
@@ -108,7 +108,7 @@ import { createRoot } from "react-dom/client";
         <div className="user-block">
           {currentUser && <div className="user-name">Signed in as <strong>{currentUser}</strong></div>}
           <a className="nav-item" href="https://github.com/simgaymer/telesaved-ai/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer" style={{fontSize:12,color:"var(--muted)"}}>
-            <span className="ni">📋</span>What's new in v5.2.2
+            <span className="ni">📋</span>What's new in v5.3.0
           </a>
           {localUsername && (
             <button className="nav-item" onClick={() => setChangingPassword(true)}>

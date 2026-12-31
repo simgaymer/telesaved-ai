@@ -148,7 +148,7 @@ Use a local emergency Admin account. If LDAP is misconfigured, local login remai
 
 ## LDAP users can't sign in after an upgrade
 
-TeleSaved checks the LDAP server's certificate since the version after 5.2.2. Look for the reason in the log:
+TeleSaved checks the LDAP server's certificate since 5.3.0. Look for the reason in the log:
 
 ```bash
 sudo journalctl -u telesaved | grep "LDAP login failed" | tail -3
